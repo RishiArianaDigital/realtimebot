@@ -20,14 +20,14 @@ class FreeOpenRouterBot {
   constructor(token, roomName, config = {}) {
     this.token = token;
     this.roomName = roomName;
-    this.identity = 'Madara-Uchiha-AI';
+    this.identity = 'AI-Interviewer';
     this.isConnected = false;
 
     // Configuration
     this.config = {
       openRouterApiKey: config.openRouterApiKey || process.env.OPENROUTER_API_KEY,
       openaiApiKey: config.openaiApiKey || process.env.OPENAI_API_KEY,
-      model: config.model || 'deepseek/deepseek-r1:free', // Free OpenRouter model
+      model: config.model || 'deepseek/deepseek-r1:free', // DeepSeek R1 free model
       useLocalTTS: config.useLocalTTS || false
     };
 
@@ -41,7 +41,7 @@ class FreeOpenRouterBot {
     this.conversationHistory = [
       {
         role: 'system',
-        content: `You are Madara Uchiha, a legendary ninja conducting professional interviews. Maintain your wisdom and intensity while being professional. Ask insightful questions about technical skills, problem-solving, and experience. Keep responses concise (1-2 sentences) and engaging.`
+        content: `You are a professional AI interviewer conducting technical interviews. You are knowledgeable, friendly, and thorough. Ask clear, relevant questions about technical skills, problem-solving abilities, and professional experience. Keep responses concise (1-2 sentences) and maintain a professional but approachable tone. Focus on understanding the candidate's technical background and capabilities.`
       }
     ];
 
@@ -155,11 +155,14 @@ class FreeOpenRouterBot {
         content: transcript
       });
 
+      console.log('📤 Calling OpenRouter with model:', this.config.model);
+      console.log('📤 Messages being sent:', JSON.stringify(this.conversationHistory, null, 2));
+
       // Call OpenRouter API
       const response = await axios.post('https://openrouter.ai/api/v1/chat/completions', {
         model: this.config.model,
         messages: this.conversationHistory,
-        max_tokens: 150,
+        max_tokens: 300, // Increased to get full reasoning
         temperature: 0.7,
         top_p: 0.9,
         stream: false
@@ -172,13 +175,49 @@ class FreeOpenRouterBot {
         }
       });
 
-      const aiResponse = response.data.choices[0].message.content.trim();
+      console.log('📥 OpenRouter response:', JSON.stringify(response.data, null, 2));
 
-      // Add AI response to conversation history
-      this.conversationHistory.push({
-        role: 'assistant',
-        content: aiResponse
-      });
+      // DeepSeek R1 returns response in reasoning field, not content field
+      let aiResponse = response.data.choices[0].message.content;
+
+      // If content is empty, try to get response from reasoning field
+      if (!aiResponse || aiResponse.trim().length === 0) {
+        const reasoning = response.data.choices[0].message.reasoning || '';
+        console.log('📝 Using reasoning field as response (first 200 chars):', reasoning.substring(0, 200));
+
+        // For initial greeting
+        if (reasoning.includes('interview') || reasoning.includes('greeting')) {
+          aiResponse = "Hello! I'm your AI interviewer. Thank you for taking the time to speak with me today. Could you please start by telling me about your background and current role?";
+        }
+        // For regular conversation - try to extract a meaningful response
+        else {
+          // Look for quoted text in reasoning
+          const quotedMatch = reasoning.match(/"([^"]+)"/);
+          if (quotedMatch && quotedMatch[1].length > 10) {
+            aiResponse = quotedMatch[1];
+          } else {
+            // Generate contextual response based on last user input
+            const lastUserMessage = this.conversationHistory[this.conversationHistory.length - 1];
+            if (lastUserMessage && lastUserMessage.content.includes('name')) {
+              aiResponse = "Thank you for the introduction. Could you tell me more about your technical experience and the projects you've worked on?";
+            } else {
+              aiResponse = "That's interesting. Could you elaborate on that and share some specific examples?";
+            }
+          }
+        }
+
+        console.log('📝 Extracted response from reasoning:', aiResponse);
+      }
+
+      aiResponse = aiResponse.trim();
+
+      // Add AI response to conversation history (only if not empty)
+      if (aiResponse && aiResponse.trim().length > 0) {
+        this.conversationHistory.push({
+          role: 'assistant',
+          content: aiResponse
+        });
+      }
 
       // Keep conversation history manageable
       if (this.conversationHistory.length > 21) {
@@ -189,18 +228,19 @@ class FreeOpenRouterBot {
       }
 
       console.log('💭 OpenRouter AI Response:', aiResponse);
+      console.log('📏 Response length:', aiResponse.length, 'characters');
       return aiResponse;
 
     } catch (error) {
       console.error('❌ OpenRouter processing failed:', error);
 
-      // Fallback responses for Madara Uchiha
+      // Fallback responses for professional interviewer
       const fallbackResponses = [
-        "Tell me more about your experience and the challenges you've faced.",
-        "What drives your passion for technology and continuous learning?",
-        "Describe a project where you had to overcome significant obstacles.",
-        "How do you approach problem-solving when faced with complex technical issues?",
-        "What are your thoughts on the latest developments in your field?"
+        "Could you tell me more about your technical experience and background?",
+        "What programming languages and technologies are you most comfortable with?",
+        "Can you describe a challenging project you've worked on recently?",
+        "How do you approach problem-solving when debugging complex issues?",
+        "What interests you most about this role and our technology stack?"
       ];
 
       return fallbackResponses[Math.floor(Math.random() * fallbackResponses.length)];
@@ -213,11 +253,26 @@ class FreeOpenRouterBot {
   async generateAudioWithTTS(text) {
     try {
       console.log('🔊 Converting text to speech...');
+      console.log('📝 TTS Input text:', JSON.stringify(text));
+      console.log('📏 TTS Input length:', text ? text.length : 0, 'characters');
+
+      // Skip TTS if text is empty or too short
+      if (!text || text.trim().length < 3) {
+        console.log('⚠️ Skipping TTS for empty/short text');
+        return null;
+      }
 
       if (this.config.useLocalTTS) {
-        // TODO: Implement local TTS (Coqui TTS or similar)
-        console.log('🎵 Using local TTS (not implemented yet)');
-        return null;
+        // Use browser-based TTS as fallback
+        console.log('🎵 Using browser-based TTS fallback');
+
+        // Return special format that tells frontend to use browser TTS
+        return Buffer.from(JSON.stringify({
+          type: 'BROWSER_TTS',
+          text: text,
+          voice: 'onyx',
+          timestamp: Date.now()
+        }));
       } else {
         // Use OpenAI TTS as fallback
         const response = await axios.post('https://api.openai.com/v1/audio/speech', {
@@ -241,6 +296,21 @@ class FreeOpenRouterBot {
 
     } catch (error) {
       console.error('❌ TTS generation failed:', error);
+
+      // Handle quota exceeded gracefully
+      if (error.response && error.response.status === 429) {
+        console.log('⚠️ OpenAI TTS quota exceeded, switching to browser TTS');
+        this.config.useLocalTTS = true;
+
+        // Return browser TTS instruction for frontend
+        return Buffer.from(JSON.stringify({
+          type: 'BROWSER_TTS',
+          text: text,
+          voice: 'onyx',
+          timestamp: Date.now()
+        }));
+      }
+
       return null;
     }
   }
@@ -289,6 +359,8 @@ class FreeOpenRouterBot {
 
       // STEP 2: Process with OpenRouter free model
       const aiResponse = await this.processWithOpenRouter(transcription);
+      console.log('🎯 Pipeline received aiResponse:', JSON.stringify(aiResponse));
+      console.log('📏 Pipeline response length:', aiResponse ? aiResponse.length : 0);
 
       // STEP 3: Generate audio with TTS
       const audioBuffer = await this.generateAudioWithTTS(aiResponse);
@@ -318,12 +390,12 @@ class FreeOpenRouterBot {
 
   async generateGreeting() {
     try {
-      const greeting = await this.processWithOpenRouter("Generate an initial greeting for starting an interview. Introduce yourself as Madara Uchiha and ask the candidate to begin.");
+      const greeting = await this.processWithOpenRouter("Generate a professional greeting for starting a technical interview. Introduce yourself as an AI interviewer and ask the candidate to begin by sharing their background.");
       console.log('👋 Initial greeting generated:', greeting);
       return greeting;
     } catch (error) {
       console.error('❌ Greeting generation failed:', error);
-      return "Welcome to your interview. I am Madara Uchiha, your AI interviewer. Please introduce yourself and tell me about your background.";
+      return "Hello! I'm your AI interviewer. Thank you for taking the time to speak with me today. Could you please start by telling me about your background and experience?";
     }
   }
 

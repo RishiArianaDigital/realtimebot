@@ -460,7 +460,7 @@ app.post('/connect-ai-bot', async (req, res) => {
         madaraBot = new FreeOpenRouterBot(botToken, roomName, {
           openRouterApiKey,
           openaiApiKey, // For TTS fallback
-          model: 'deepseek/deepseek-r1:free' // Free model
+          model: 'deepseek/deepseek-r1:free' // DeepSeek R1 free model
         });
         pipelineType = 'FREE';
       } else {

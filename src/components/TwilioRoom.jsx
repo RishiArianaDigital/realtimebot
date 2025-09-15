@@ -421,7 +421,10 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
 
         // Play AI audio response
         if (data.aiResponse.audio) {
+          console.log('🎵 Received AI audio response, triggering playback...');
           playAIAudioResponse(data.aiResponse.audio);
+        } else {
+          console.log('⚠️ No audio data received from AI response');
         }
       }
 
@@ -434,8 +437,23 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
     try {
       console.log('🔊 Playing AI audio response...');
 
-      // Convert base64 to blob
+      // Decode base64 data
       const binaryString = window.atob(audioData.data);
+
+      // Check if this is browser TTS instruction
+      try {
+        const browserTTSData = JSON.parse(binaryString);
+        console.log('📦 Parsed audio data:', browserTTSData);
+        if (browserTTSData.type === 'BROWSER_TTS') {
+          console.log('🎵 Detected browser TTS instruction, triggering playback...');
+          await playBrowserTTS(browserTTSData.text, browserTTSData.voice);
+          return;
+        }
+      } catch (e) {
+        console.log('📦 Not JSON data, treating as regular audio');
+      }
+
+      // Regular audio handling
       const bytes = new Uint8Array(binaryString.length);
       for (let i = 0; i < binaryString.length; i++) {
         bytes[i] = binaryString.charCodeAt(i);
@@ -459,6 +477,127 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
 
     } catch (error) {
       console.error('Error playing AI audio response:', error);
+    }
+  };
+
+  const playBrowserTTS = async (text, voice) => {
+    try {
+      console.log('🎵 Starting browser TTS with text:', text.substring(0, 100) + '...');
+
+      if (!window.speechSynthesis) {
+        console.error('❌ Speech synthesis not supported in this browser');
+        alert('Text-to-speech is not supported in your browser. Please use Chrome, Safari, or Edge.');
+        return;
+      }
+
+      // Cancel any existing speech
+      window.speechSynthesis.cancel();
+
+      // Clean text for TTS (remove markdown, stage directions, and dramatic formatting)
+      const cleanText = text
+        .replace(/\*\*(.+?)\*\*/g, '$1') // Remove bold markdown
+        .replace(/\*(.+?)\*/g, '$1')     // Remove italic markdown
+        .replace(/\(.*?\)/g, '')         // Remove parenthetical directions
+        .replace(/\[.*?\]/g, '')         // Remove square bracket directions
+        .replace(/_{2,}/g, '')           // Remove underscores
+        .replace(/—/g, '-')              // Replace em dashes
+        .replace(/\n+/g, ' ')            // Replace newlines with spaces
+        .replace(/\s+/g, ' ')            // Normalize multiple spaces
+        .trim();
+
+      console.log('🧹 Cleaned text for TTS:', cleanText);
+
+      if (!cleanText) {
+        console.error('❌ No text to speak after cleaning');
+        return;
+      }
+
+      const utterance = new SpeechSynthesisUtterance(cleanText);
+
+      // Wait for voices to load (important for some browsers)
+      const loadVoices = () => {
+        return new Promise((resolve) => {
+          const voices = window.speechSynthesis.getVoices();
+          if (voices.length > 0) {
+            resolve(voices);
+          } else {
+            window.speechSynthesis.onvoiceschanged = () => {
+              resolve(window.speechSynthesis.getVoices());
+            };
+          }
+        });
+      };
+
+      const voices = await loadVoices();
+      console.log('🎤 Available voices:', voices.map(v => v.name));
+
+      // Find best voice for professional interviewer
+      const professionalVoice = voices.find(v =>
+        v.name.toLowerCase().includes('samantha') ||
+        v.name.toLowerCase().includes('alex') ||
+        v.name.toLowerCase().includes('daniel') ||
+        v.name.toLowerCase().includes('karen') ||
+        v.name.toLowerCase().includes('victoria') ||
+        v.name.toLowerCase().includes('fiona') ||
+        (v.lang.startsWith('en') && v.name.toLowerCase().includes('male'))
+      );
+
+      if (professionalVoice) {
+        utterance.voice = professionalVoice;
+        console.log('🎭 Using professional voice:', professionalVoice.name);
+      } else {
+        // Fallback to any English voice
+        const englishVoice = voices.find(v => v.lang.startsWith('en'));
+        if (englishVoice) {
+          utterance.voice = englishVoice;
+          console.log('🎭 Using English voice:', englishVoice.name);
+        } else {
+          console.log('🎭 Using default voice');
+        }
+      }
+
+      utterance.pitch = 1.0;  // Normal pitch for professional tone
+      utterance.rate = 0.95;  // Slightly slower for clarity
+      utterance.volume = 1.0;
+
+      utterance.onstart = () => {
+        console.log('✅ Browser TTS started speaking');
+      };
+
+      utterance.onend = () => {
+        console.log('✅ Browser TTS completed speaking');
+      };
+
+      utterance.onerror = (error) => {
+        console.error('❌ Browser TTS error:', error);
+      };
+
+      // Force speech synthesis to start
+      setTimeout(() => {
+        console.log('🗣️ Attempting to speak...');
+
+        // Check if speech synthesis is ready
+        if (window.speechSynthesis.speaking) {
+          console.log('⚠️ Speech synthesis already speaking, canceling first');
+          window.speechSynthesis.cancel();
+          setTimeout(() => {
+            window.speechSynthesis.speak(utterance);
+          }, 100);
+        } else {
+          window.speechSynthesis.speak(utterance);
+        }
+
+        // Double-check after a moment
+        setTimeout(() => {
+          if (!window.speechSynthesis.speaking) {
+            console.error('❌ Speech synthesis failed to start - may need user interaction');
+            console.log('💡 Try clicking the "Test TTS" button first to enable audio');
+          }
+        }, 500);
+      }, 100);
+
+    } catch (error) {
+      console.error('❌ Error with browser TTS:', error);
     }
   };
 
@@ -1194,6 +1333,16 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
                 className="px-3 py-1 rounded text-xs font-medium bg-slate-600 hover:bg-slate-700 text-white transition-all"
               >
                 Clear
+              </button>
+
+              {/* Test TTS Button */}
+              <button
+                onClick={() => {
+                  playBrowserTTS("Hello, I'm your AI interviewer. This is a test of the text to speech system. The audio is working correctly.", "onyx");
+                }}
+                className="px-3 py-1 rounded text-xs font-medium bg-blue-600 hover:bg-blue-700 text-white transition-all"
+              >
+                Test TTS
               </button>
             </div>
           </div>
