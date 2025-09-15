@@ -4,6 +4,7 @@ const cors = require('cors');
 const twilio = require('twilio');
 const MadaraBot = require('./ai-bot');
 const TwilioOpenAIBot = require('./twilio-openai-bot');
+const FreeOpenRouterBot = require('./free-openrouter-bot');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -29,6 +30,9 @@ const apiKeySecret = process.env.TWILIO_API_KEY_SECRET || "YOUR_TWILIO_API_KEY_S
 // OpenAI Configuration
 const openaiApiKey = process.env.OPENAI_API_KEY || "YOUR_OPENAI_API_KEY";
 
+// OpenRouter Configuration
+const openRouterApiKey = process.env.OPENROUTER_API_KEY || "YOUR_OPENROUTER_API_KEY";
+
 // Validate credentials
 if (accountSid === "YOUR_TWILIO_ACCOUNT_SID" ||
     apiKeySid === "YOUR_TWILIO_API_KEY_SID" ||
@@ -39,8 +43,13 @@ if (accountSid === "YOUR_TWILIO_ACCOUNT_SID" ||
 }
 
 if (openaiApiKey === "YOUR_OPENAI_API_KEY") {
-  console.warn('⚠️  WARNING: Please set OPENAI_API_KEY in .env file');
+  console.warn('⚠️  WARNING: Please set OPENAI_API_KEY in .env file for TTS');
   console.warn('🔗 Get API key from: https://platform.openai.com/api-keys');
+}
+
+if (openRouterApiKey === "YOUR_OPENROUTER_API_KEY") {
+  console.warn('⚠️  WARNING: Please set OPENROUTER_API_KEY in .env file for free LLM');
+  console.warn('🔗 Get API key from: https://openrouter.ai/keys');
 }
 
 // Initialize Twilio client
@@ -49,6 +58,39 @@ const VideoGrant = AccessToken.VideoGrant;
 
 // Store active AI bots
 const activeBots = new Map();
+
+// Helper function to get capabilities based on pipeline type
+function getCapabilitiesForPipeline(pipelineType) {
+  switch (pipelineType) {
+    case 'FREE':
+      return [
+        'FREE Pipeline: Whisper STT → OpenRouter LLM → TTS',
+        'OpenRouter free models (deepseek-r1:free)',
+        'Real-time audio transcription with Whisper',
+        'Text-to-speech AI responses',
+        'Madara Uchiha interviewer personality',
+        'Cost: $0 for LLM processing'
+      ];
+    case 'PREMIUM':
+      return [
+        'PREMIUM Pipeline: GPT-4o Realtime (direct audio)',
+        'Real-time voice conversations',
+        'Ultra-low latency audio processing',
+        'Advanced conversation analysis',
+        'Premium voice quality',
+        'Cost: Higher but better performance'
+      ];
+    case 'BASIC':
+    default:
+      return [
+        'BASIC Pipeline: Pre-programmed responses',
+        'Simple text-based interactions',
+        'Interview question patterns',
+        'Basic conversation flow',
+        'Cost: $0 total'
+      ];
+  }
+}
 
 /**
  * Generate Twilio Access Token for Video
@@ -381,13 +423,51 @@ app.post('/connect-ai-bot', async (req, res) => {
       // Removing automatic recording creation as it's causing API errors
       console.log(`📺 Room ${roomName} created successfully. Recording can be started manually if needed.`);
 
-      // Check if OpenAI is configured for enhanced AI features
-      const useOpenAI = openaiApiKey !== "YOUR_OPENAI_API_KEY";
+      // =============================================
+      // AI BOT PIPELINE SELECTION
+      // =============================================
+      // Choose between different AI processing pipelines:
+      //
+      // A) FREE PIPELINE: Whisper → OpenRouter free model → TTS
+      //    - Uses OpenRouter free models (deepseek-r1:free, etc.)
+      //    - Speech-to-text with Whisper
+      //    - Text-to-speech for responses
+      //    - Cost: $0 for LLM, small cost for Whisper/TTS
+      //
+      // B) PREMIUM PIPELINE: GPT-4o Realtime (direct audio in/out)
+      //    - Direct audio streaming to/from GPT-4o Realtime
+      //    - No intermediate STT/TTS steps
+      //    - Cost: Higher, but better latency and quality
+      //
+      // C) BASIC PIPELINE: Simple text-based responses
+      //    - No AI processing, pre-programmed responses
+      //    - Cost: $0
 
-      // Actually connect the AI bot
-      const madaraBot = useOpenAI
-        ? new TwilioOpenAIBot(botToken, roomName, openaiApiKey)
-        : new MadaraBot(botToken, roomName);
+      const useFreePipeline = openRouterApiKey !== "YOUR_OPENROUTER_API_KEY";
+      const usePremiumPipeline = false; // TODO: Enable when GPT-4o Realtime is available
+      const useBasicPipeline = !useFreePipeline && !usePremiumPipeline;
+
+      let madaraBot;
+      let pipelineType = 'BASIC';
+
+      if (usePremiumPipeline) {
+        // TODO: Implement GPT-4o Realtime pipeline
+        console.log('🚀 Using PREMIUM pipeline: GPT-4o Realtime (direct audio in/out)');
+        madaraBot = new TwilioOpenAIBot(botToken, roomName, openaiApiKey);
+        pipelineType = 'PREMIUM';
+      } else if (useFreePipeline) {
+        console.log('🔄 Using FREE pipeline: Whisper → OpenRouter → TTS');
+        madaraBot = new FreeOpenRouterBot(botToken, roomName, {
+          openRouterApiKey,
+          openaiApiKey, // For TTS fallback
+          model: 'deepseek/deepseek-r1:free' // Free model
+        });
+        pipelineType = 'FREE';
+      } else {
+        console.log('⚡ Using BASIC pipeline: Simple text responses');
+        madaraBot = new MadaraBot(botToken, roomName);
+        pipelineType = 'BASIC';
+      }
 
       try {
         const connectionResult = await madaraBot.connect();
@@ -405,19 +485,8 @@ app.post('/connect-ai-bot', async (req, res) => {
           botIdentity: aiIdentity,
           botStatus: 'connected',
           connectionResult: connectionResult,
-          capabilities: useOpenAI ? [
-            'Real-time speech-to-text with OpenAI Whisper',
-            'GPT-4 powered conversation processing',
-            'Text-to-speech AI responses',
-            'Advanced interview analysis',
-            'Intelligent question generation',
-            'Voice interaction with Madara Uchiha personality'
-          ] : [
-            'Real-time conversation analysis',
-            'Automatic question generation',
-            'Speech pattern recognition',
-            'Interview progress tracking'
-          ]
+          capabilities: getCapabilitiesForPipeline(pipelineType),
+          pipeline: pipelineType
         });
         
       } catch (botConnectionError) {
@@ -780,19 +849,24 @@ app.listen(PORT, () => {
     console.log('✅ Twilio credentials configured');
   }
 
-  if (openaiApiKey === "YOUR_OPENAI_API_KEY") {
-    console.log('⚠️  OpenAI Setup Required:');
-    console.log('   1. Get API key from https://platform.openai.com/api-keys');
-    console.log('   2. Set OPENAI_API_KEY in .env file');
-    console.log('   3. Restart server for enhanced AI features');
+  // Pipeline status
+  if (openRouterApiKey !== "YOUR_OPENROUTER_API_KEY") {
+    console.log('✅ FREE Pipeline enabled: Whisper → OpenRouter → TTS');
+    console.log('🔄 Using OpenRouter free models (deepseek-r1:free)');
+  } else if (openaiApiKey !== "YOUR_OPENAI_API_KEY") {
+    console.log('⚠️  OpenAI configured but OpenRouter recommended for free usage');
+    console.log('💡 Add OPENROUTER_API_KEY for $0 LLM processing');
   } else {
-    console.log('✅ OpenAI configured - Enhanced AI features enabled');
-    console.log('🎙️ Features: GPT-4 conversations, Text-to-speech, Whisper transcription');
+    console.log('⚠️  Setup required for AI features:');
+    console.log('   🔄 FREE: Get OpenRouter key → https://openrouter.ai/keys');
+    console.log('   💰 PREMIUM: Get OpenAI key → https://platform.openai.com/api-keys');
   }
 
   console.log('');
-  console.log('🤖 Ready for AI Interview Bot integration');
-  console.log('💡 Audio from Twilio → OpenAI GPT → Voice responses');
+  console.log('🤖 AI Interview Bot Pipelines Available:');
+  console.log('   🔄 FREE: Whisper STT → OpenRouter LLM → TTS ($0 for LLM)');
+  console.log('   🚀 PREMIUM: GPT-4o Realtime (direct audio, higher cost)');
+  console.log('   ⚡ BASIC: Simple responses (no AI, $0 total)');
 });
 
 module.exports = app;
