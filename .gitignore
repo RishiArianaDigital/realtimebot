@@ -31,4 +31,4 @@ yarn-error.log*
 *.sw?
 
 # OS generated files
-Thumbs.db
+Thumbs.dbbackend/.env
