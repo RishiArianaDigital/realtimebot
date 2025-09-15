@@ -20,12 +20,13 @@
   "author": "Rishi Ariana Digital",
   "license": "MIT",
   "dependencies": {
-    "express": "^4.18.2",
     "cors": "^2.8.5",
-    "twilio": "^4.18.1",
+    "dotenv": "^16.3.1",
+    "express": "^4.18.2",
     "helmet": "^7.0.0",
     "morgan": "^1.10.0",
-    "dotenv": "^16.3.1"
+    "openai": "^5.20.2",
+    "twilio": "^4.18.1"
   },
   "devDependencies": {
     "nodemon": "^3.0.1"

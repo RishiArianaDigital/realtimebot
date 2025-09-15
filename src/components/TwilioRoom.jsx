@@ -321,6 +321,11 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
             return base + separator + finalTranscript.trim() + ' ';
           });
           console.log('🗣️ You said:', finalTranscript);
+
+          // Send to OpenAI for processing if we're in a room
+          if (room && finalTranscript.trim().length > 5) {
+            processAudioWithOpenAI(finalTranscript.trim());
+          }
         }
 
         // Show interim results for faster feedback (single rolling line)
@@ -380,6 +385,84 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
   };
 
   // ========================
+  // OPENAI AUDIO PROCESSING
+  // ========================
+
+  const processAudioWithOpenAI = async (transcriptionText) => {
+    try {
+      console.log('🤖 Sending audio to OpenAI for processing:', transcriptionText);
+
+      const response = await fetch('http://localhost:3002/process-audio', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          roomName: room?.name,
+          transcription: transcriptionText,
+          participantName: identity
+        }),
+      });
+
+      const data = await response.json();
+
+      if (data.success && data.aiResponse) {
+        console.log('🎙️ AI Response received:', data.aiResponse.text);
+
+        // Add AI response to chat
+        if (onMessageReceived) {
+          onMessageReceived({
+            id: Date.now(),
+            sender: "Madara Uchiha",
+            message: data.aiResponse.text,
+            timestamp: new Date(),
+          });
+        }
+
+        // Play AI audio response
+        if (data.aiResponse.audio) {
+          playAIAudioResponse(data.aiResponse.audio);
+        }
+      }
+
+    } catch (error) {
+      console.error('Error processing audio with OpenAI:', error);
+    }
+  };
+
+  const playAIAudioResponse = async (audioData) => {
+    try {
+      console.log('🔊 Playing AI audio response...');
+
+      // Convert base64 to blob
+      const binaryString = window.atob(audioData.data);
+      const bytes = new Uint8Array(binaryString.length);
+      for (let i = 0; i < binaryString.length; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+      }
+      const audioBlob = new Blob([bytes], { type: 'audio/mpeg' });
+
+      // Create audio URL and play
+      const audioUrl = URL.createObjectURL(audioBlob);
+      const audio = new Audio(audioUrl);
+
+      audio.play().then(() => {
+        console.log('✅ AI audio response playing');
+      }).catch(error => {
+        console.error('Error playing AI audio:', error);
+      });
+
+      // Clean up URL after playing
+      audio.onended = () => {
+        URL.revokeObjectURL(audioUrl);
+      };
+
+    } catch (error) {
+      console.error('Error playing AI audio response:', error);
+    }
+  };
+
+  // ========================
   // AI BOT AUTO-JOIN
   // ========================
 
@@ -387,7 +470,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
     try {
       console.log('🤖 Connecting Madara Uchiha AI Bot to room:', roomName);
 
-      const response = await fetch('http://localhost:3001/connect-ai-bot', {
+      const response = await fetch('http://localhost:3002/connect-ai-bot', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -436,7 +519,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
   const startBotStatusPolling = (roomName) => {
     const pollInterval = setInterval(async () => {
       try {
-        const response = await fetch(`http://localhost:3001/ai-bot-status/${roomName}`);
+        const response = await fetch(`http://localhost:3002/ai-bot-status/${roomName}`);
         const data = await response.json();
         
         if (data.success && data.isConnected) {
@@ -468,7 +551,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
   // Get access token from backend
   const getAccessToken = async (identity, roomName) => {
     try {
-      const response = await fetch('http://localhost:3001/get-token', {
+      const response = await fetch('http://localhost:3002/get-token', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -705,7 +788,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
         setError('Room not connected.');
         return;
       }
-      const response = await fetch(`http://localhost:3001/rooms/${encodeURIComponent(room.name)}/recordings/start`, {
+      const response = await fetch(`http://localhost:3002/rooms/${encodeURIComponent(room.name)}/recordings/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' }
       });
@@ -733,7 +816,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
         setError('Room not connected.');
         return;
       }
-      const response = await fetch(`http://localhost:3001/rooms/${encodeURIComponent(room.name)}/recordings/stop`, {
+      const response = await fetch(`http://localhost:3002/rooms/${encodeURIComponent(room.name)}/recordings/stop`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' }
       });

@@ -3,6 +3,7 @@ const express = require('express');
 const cors = require('cors');
 const twilio = require('twilio');
 const MadaraBot = require('./ai-bot');
+const TwilioOpenAIBot = require('./twilio-openai-bot');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -25,6 +26,9 @@ const accountSid = process.env.TWILIO_ACCOUNT_SID || "YOUR_TWILIO_ACCOUNT_SID";
 const apiKeySid = process.env.TWILIO_API_KEY_SID || "YOUR_TWILIO_API_KEY_SID";
 const apiKeySecret = process.env.TWILIO_API_KEY_SECRET || "YOUR_TWILIO_API_KEY_SECRET";
 
+// OpenAI Configuration
+const openaiApiKey = process.env.OPENAI_API_KEY || "YOUR_OPENAI_API_KEY";
+
 // Validate credentials
 if (accountSid === "YOUR_TWILIO_ACCOUNT_SID" ||
     apiKeySid === "YOUR_TWILIO_API_KEY_SID" ||
@@ -32,6 +36,11 @@ if (accountSid === "YOUR_TWILIO_ACCOUNT_SID" ||
   console.warn('⚠️  WARNING: Please replace placeholder Twilio credentials with actual values');
   console.warn('📋 Set TWILIO_ACCOUNT_SID, TWILIO_API_KEY_SID, and TWILIO_API_KEY_SECRET in .env file');
   console.warn('🔗 Get credentials from: https://console.twilio.com/');
+}
+
+if (openaiApiKey === "YOUR_OPENAI_API_KEY") {
+  console.warn('⚠️  WARNING: Please set OPENAI_API_KEY in .env file');
+  console.warn('🔗 Get API key from: https://platform.openai.com/api-keys');
 }
 
 // Initialize Twilio client
@@ -372,9 +381,14 @@ app.post('/connect-ai-bot', async (req, res) => {
       // Removing automatic recording creation as it's causing API errors
       console.log(`📺 Room ${roomName} created successfully. Recording can be started manually if needed.`);
 
+      // Check if OpenAI is configured for enhanced AI features
+      const useOpenAI = openaiApiKey !== "YOUR_OPENAI_API_KEY";
+
       // Actually connect the AI bot
-      const madaraBot = new MadaraBot(botToken, roomName);
-      
+      const madaraBot = useOpenAI
+        ? new TwilioOpenAIBot(botToken, roomName, openaiApiKey)
+        : new MadaraBot(botToken, roomName);
+
       try {
         const connectionResult = await madaraBot.connect();
         
@@ -391,7 +405,14 @@ app.post('/connect-ai-bot', async (req, res) => {
           botIdentity: aiIdentity,
           botStatus: 'connected',
           connectionResult: connectionResult,
-          capabilities: [
+          capabilities: useOpenAI ? [
+            'Real-time speech-to-text with OpenAI Whisper',
+            'GPT-4 powered conversation processing',
+            'Text-to-speech AI responses',
+            'Advanced interview analysis',
+            'Intelligent question generation',
+            'Voice interaction with Madara Uchiha personality'
+          ] : [
             'Real-time conversation analysis',
             'Automatic question generation',
             'Speech pattern recognition',
@@ -601,6 +622,77 @@ app.post('/disconnect-ai-bot', (req, res) => {
 });
 
 /**
+ * Process audio transcription with OpenAI
+ *
+ * POST /process-audio
+ * Body: {
+ *   roomName: string,
+ *   transcription: string,
+ *   participantName: string
+ * }
+ */
+app.post('/process-audio', async (req, res) => {
+  try {
+    const { roomName, transcription, participantName } = req.body;
+
+    if (!roomName || !transcription) {
+      return res.status(400).json({
+        success: false,
+        error: 'Room name and transcription are required'
+      });
+    }
+
+    const bot = activeBots.get(roomName);
+
+    if (!bot) {
+      return res.status(404).json({
+        success: false,
+        error: 'No AI bot found for this room',
+        roomName: roomName
+      });
+    }
+
+    // Check if bot has OpenAI capabilities
+    if (typeof bot.processAudioTranscription !== 'function') {
+      return res.json({
+        success: true,
+        message: 'Basic bot connected - OpenAI processing not available',
+        roomName: roomName
+      });
+    }
+
+    // Process with OpenAI
+    const aiResponse = await bot.processAudioTranscription(transcription, participantName || 'Participant');
+
+    if (aiResponse) {
+      res.json({
+        success: true,
+        roomName: roomName,
+        aiResponse: {
+          text: aiResponse.text,
+          audio: aiResponse.audio,
+          timestamp: aiResponse.timestamp
+        },
+        conversationLength: bot.conversationHistory ? bot.conversationHistory.length : 0
+      });
+    } else {
+      res.json({
+        success: true,
+        roomName: roomName,
+        message: 'Audio processed but no response generated'
+      });
+    }
+
+  } catch (error) {
+    console.error('Error processing audio:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+/**
  * Get conversation analysis for a room
  *
  * GET /conversation-analysis/:roomName
@@ -668,6 +760,10 @@ app.listen(PORT, () => {
   console.log(`   GET  http://localhost:${PORT}/rooms`);
   console.log(`   POST http://localhost:${PORT}/webhook/room-events`);
   console.log(`   POST http://localhost:${PORT}/connect-ai-bot`);
+  console.log(`   POST http://localhost:${PORT}/process-audio`);
+  console.log(`   GET  http://localhost:${PORT}/ai-bot-status/:roomName`);
+  console.log(`   POST http://localhost:${PORT}/rooms/:roomName/recordings/start`);
+  console.log(`   POST http://localhost:${PORT}/rooms/:roomName/recordings/stop`);
   console.log('');
 
   if (accountSid === "YOUR_TWILIO_ACCOUNT_SID") {
@@ -684,9 +780,19 @@ app.listen(PORT, () => {
     console.log('✅ Twilio credentials configured');
   }
 
+  if (openaiApiKey === "YOUR_OPENAI_API_KEY") {
+    console.log('⚠️  OpenAI Setup Required:');
+    console.log('   1. Get API key from https://platform.openai.com/api-keys');
+    console.log('   2. Set OPENAI_API_KEY in .env file');
+    console.log('   3. Restart server for enhanced AI features');
+  } else {
+    console.log('✅ OpenAI configured - Enhanced AI features enabled');
+    console.log('🎙️ Features: GPT-4 conversations, Text-to-speech, Whisper transcription');
+  }
+
   console.log('');
   console.log('🤖 Ready for AI Interview Bot integration');
-  console.log('💡 OpenAI integration points marked in code');
+  console.log('💡 Audio from Twilio → OpenAI GPT → Voice responses');
 });
 
 module.exports = app;
