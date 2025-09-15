@@ -13,29 +13,17 @@ import {
   MonitorOff
 } from 'lucide-react';
 
-const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
+const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageReceived }) => {
   // Connection state
   const [roomState, setRoomState] = useState('disconnected'); // disconnected, connecting, connected
   const [room, setRoom] = useState(null);
-  const [participants, setParticipants] = useState(() => {
-    // Always start with Madara Uchiha AI bot as default participant
-    const initialParticipants = new Map();
-    const madaraBot = {
-      identity: 'Madara Uchiha',
-      sid: 'AI-BOT-MADARA',
-      isAIBot: true,
-      state: 'connected',
-      audioTracks: new Map(),
-      videoTracks: new Map()
-    };
-    initialParticipants.set('AI-BOT-MADARA', madaraBot);
-    return initialParticipants;
-  });
+  const [participants, setParticipants] = useState(() => new Map());
   const [dominantSpeaker, setDominantSpeaker] = useState(null);
   const [audioTranscription, setAudioTranscription] = useState('');
   const [isListening, setIsListening] = useState(false);
   const recognitionRef = useRef(null);
   const [error, setError] = useState(null);
+  const shouldListenRef = useRef(false);
 
   // Local participant state
   const [isVideoEnabled, setIsVideoEnabled] = useState(true);
@@ -46,6 +34,8 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
   const [localVideoTrack, setLocalVideoTrack] = useState(null);
   const [localAudioTrack, setLocalAudioTrack] = useState(null);
   const [screenTrack, setScreenTrack] = useState(null);
+  const [isAIBotConnected, setIsAIBotConnected] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
 
   // Form state for joining
   const [identity, setIdentity] = useState('');
@@ -56,29 +46,74 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
   const remoteVideosRef = useRef(new Map());
 
   // ========================
+  // AI BOT PLACEHOLDER HANDLERS (for local grid)
+  // ========================
+
+  const addBotPlaceholderParticipant = useCallback(() => {
+    setParticipants(prev => {
+      if (prev.has('AI-BOT-MADARA')) return prev;
+      const newMap = new Map(prev);
+      newMap.set('AI-BOT-MADARA', {
+        identity: 'Madara Uchiha',
+        sid: 'AI-BOT-MADARA',
+        isAIBot: true,
+        state: 'connected',
+        audioTracks: new Map(),
+        videoTracks: new Map()
+      });
+      return newMap;
+    });
+  }, []);
+
+  const removeBotPlaceholderParticipant = useCallback(() => {
+    setParticipants(prev => {
+      if (!prev.has('AI-BOT-MADARA')) return prev;
+      const newMap = new Map(prev);
+      newMap.delete('AI-BOT-MADARA');
+      return newMap;
+    });
+  }, []);
+
+  // ========================
   // MEDIA TRACK MANAGEMENT
   // ========================
 
   // Initialize local media tracks
   const initializeLocalTracks = async () => {
     try {
+      console.log('🎥 Initializing camera and microphone...');
+      
+      // Request camera permission first
       const videoTrack = await createLocalVideoTrack({
         width: 640,
         height: 480,
         frameRate: 24
       });
+      console.log('✅ Camera track created successfully');
 
+      // Request microphone permission
       const audioTrack = await createLocalAudioTrack();
+      console.log('✅ Audio track created successfully');
 
       setLocalVideoTrack(videoTrack);
       setLocalAudioTrack(audioTrack);
 
-      // Don't attach local video here - will be attached after room connection
+      console.log('✅ Local tracks initialized and stored');
 
       return { videoTrack, audioTrack };
 
     } catch (error) {
-      console.error('Failed to initialize local tracks:', error);
+      console.error('❌ Failed to initialize local tracks:', error);
+      
+      // Provide more specific error messages
+      if (error.name === 'NotAllowedError') {
+        throw new Error('Camera and microphone access denied. Please allow access and try again.');
+      } else if (error.name === 'NotFoundError') {
+        throw new Error('Camera or microphone not found. Please check your devices.');
+      } else if (error.name === 'NotReadableError') {
+        throw new Error('Camera or microphone is being used by another application.');
+      }
+      
       throw error;
     }
   };
@@ -239,6 +274,12 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
   // ========================
 
   const startAudioTranscription = () => {
+    // Only allow transcription when connected to a room
+    if (!room || roomState !== 'connected') {
+      console.log('Transcription blocked: not connected to a room');
+      return;
+    }
+
     if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
       const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
       const recognition = new SpeechRecognition();
@@ -269,15 +310,24 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
         }
 
         if (finalTranscript) {
-          setAudioTranscription(prev => prev + finalTranscript);
+          // Remove trailing interim line before appending the finalized text to avoid duplicates
+          setAudioTranscription(prev => {
+            const lines = prev.split('\n');
+            if (lines.length && lines[lines.length - 1].startsWith('...')) {
+              lines.pop();
+            }
+            const base = lines.join('\n');
+            const separator = base ? (base.endsWith('\n') ? '' : '\n') : '';
+            return base + separator + finalTranscript.trim() + ' ';
+          });
           console.log('🗣️ You said:', finalTranscript);
         }
 
-        // Show interim results for faster feedback
+        // Show interim results for faster feedback (single rolling line)
         if (interimTranscript && !finalTranscript) {
           setAudioTranscription(prev => {
             const lines = prev.split('\n');
-            const lastLine = lines[lines.length - 1];
+            const lastLine = lines[lines.length - 1] || '';
             if (lastLine.startsWith('...')) {
               lines[lines.length - 1] = '...' + interimTranscript;
             } else {
@@ -292,14 +342,11 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
         console.error('Speech recognition error:', event.error);
         setIsListening(false);
 
-        // Auto-restart on certain errors
-        if (event.error === 'no-speech' || event.error === 'audio-capture') {
-          setTimeout(() => {
-            if (recognitionRef.current && !isListening) {
-              console.log('🔄 Auto-restarting speech recognition');
-              startAudioTranscription();
-            }
-          }, 1000);
+        // Do not auto-restart on network errors
+        if (event.error === 'network') {
+          recognitionRef.current = null;
+          shouldListenRef.current = false;
+          return;
         }
       };
 
@@ -307,9 +354,9 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
         setIsListening(false);
         console.log('🔇 Audio transcription ended');
 
-        // Auto-restart if we're supposed to be listening
+        // Auto-restart only if user explicitly requested and still connected
         setTimeout(() => {
-          if (room && roomState === 'connected' && !isListening) {
+          if (shouldListenRef.current && room && roomState === 'connected') {
             console.log('🔄 Auto-restarting speech recognition after end');
             startAudioTranscription();
           }
@@ -318,6 +365,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
 
       recognitionRef.current = recognition;
       recognition.start();
+      shouldListenRef.current = true;
     } else {
       console.warn('Speech Recognition not supported in this browser');
     }
@@ -328,6 +376,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
       recognitionRef.current.stop();
       setIsListening(false);
     }
+    shouldListenRef.current = false;
   };
 
   // ========================
@@ -351,15 +400,65 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
       const data = await response.json();
 
       if (data.success) {
+        setIsAIBotConnected(true);
+        addBotPlaceholderParticipant();
         console.log('✅ Madara Uchiha AI Bot connected successfully');
-        console.log('🤖 Bot data received:', data);
-        console.log('🤖 Bot is already present in participants list');
+        console.log('🤖 Bot capabilities:', data.capabilities);
+        console.log('🎯 Bot status:', data.botStatus);
+        
+        // Add system message about AI bot connection
+        if (onMessageReceived) {
+          onMessageReceived({
+            id: Date.now(),
+            sender: "System",
+            message: `🤖 ${data.botIdentity} AI Interview Assistant has joined the room and is ready to conduct your interview.`,
+            timestamp: new Date(),
+          });
+        }
+
+        // Start polling for bot status and messages
+        startBotStatusPolling(roomName);
       } else {
         console.error('Failed to connect AI bot:', data.error);
+        setError(`AI Bot connection failed: ${data.error}`);
+        setIsAIBotConnected(false);
+        removeBotPlaceholderParticipant();
       }
     } catch (error) {
       console.error('Error connecting Madara bot:', error);
+      setError(`Failed to connect AI bot: ${error.message}`);
+      setIsAIBotConnected(false);
+      removeBotPlaceholderParticipant();
     }
+  };
+
+  // Poll for AI bot status and conversation updates
+  const startBotStatusPolling = (roomName) => {
+    const pollInterval = setInterval(async () => {
+      try {
+        const response = await fetch(`http://localhost:3001/ai-bot-status/${roomName}`);
+        const data = await response.json();
+        
+        if (data.success && data.isConnected) {
+          setIsAIBotConnected(true);
+          addBotPlaceholderParticipant();
+          // Check for new AI messages
+          const analysis = data.analysis;
+          
+          // Suppress AI chat messages in the chat panel per request
+        } else if (!data.isConnected) {
+          // Bot disconnected, stop polling
+          clearInterval(pollInterval);
+          setIsAIBotConnected(false);
+          removeBotPlaceholderParticipant();
+        }
+      } catch (error) {
+        console.error('Error polling bot status:', error);
+      }
+    }, 5000); // Poll every 5 seconds
+
+    // Store interval to clear it later
+    window.botPollingInterval = pollInterval;
   };
 
   // ========================
@@ -402,20 +501,15 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
     console.log('🚀🚀🚀 JOINROOM FUNCTION CALLED! 🚀🚀🚀');
     console.log('🚀 Starting joinRoom function');
     console.log('📊 Current state - identity:', identity, 'roomName:', roomName, 'roomState:', roomState);
+    
     if (!identity.trim() || !roomName.trim()) {
       setError('Please provide both identity and room name');
       return;
     }
 
     // Prevent duplicate joins
-    if (roomState === 'connecting' || roomState === 'connected' || room) {
-      console.log('⚠️ Already connecting or connected to room, state:', roomState, 'room exists:', !!room);
-      return;
-    }
-
-    // Double check - sometimes state updates are delayed
-    if (room) {
-      console.log('⚠️ Room object exists, skipping join');
+    if (roomState === 'connecting' || roomState === 'connected') {
+      console.log('⚠️ Already connecting or connected to room, state:', roomState);
       return;
     }
 
@@ -428,10 +522,13 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
       const { videoTrack, audioTrack } = await initializeLocalTracks();
 
       // Get access token
+      console.log('🎫 Getting access token...');
       const token = await getAccessToken(identity.trim(), roomName.trim());
+      console.log('✅ Access token received');
 
       // Connect to room
       const connectOptions = {
+        name: roomName.trim(),
         audio: true,
         video: true,
         dominantSpeaker: true,
@@ -445,33 +542,33 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
       console.log('🔧 Connect options:', connectOptions);
       console.log('🎫 Token preview:', token.substring(0, 50) + '...');
 
-      const room = await connect(token, connectOptions);
-      console.log('🔗 Twilio connect returned room object:', room);
+      const connectedRoom = await connect(token, connectOptions);
+      console.log('🔗 Twilio connect returned room object:', connectedRoom);
 
-      console.log(`🎉 Connected to room: ${room.name}`);
-      console.log('📊 Room stats:', { name: room.name, sid: room.sid, state: room.state });
-      console.log('👥 Existing participants in room:', room.participants.size);
+      console.log(`🎉 Connected to room: ${connectedRoom.name}`);
+      console.log('📊 Room stats:', { name: connectedRoom.name, sid: connectedRoom.sid, state: connectedRoom.state });
+      console.log('👥 Existing participants in room:', connectedRoom.participants.size);
       console.log('✅ Setting room state to connected');
 
       // Set both room and state together for immediate effect
-      setRoom(room);
+      setRoom(connectedRoom);
       setRoomState('connected');
 
       console.log('✅ Room state should now be connected');
-      console.log('🔍 Room object set:', !!room);
+      console.log('🔍 Room object set:', !!connectedRoom);
 
       // Add existing participants
-      room.participants.forEach(addParticipant);
+      connectedRoom.participants.forEach(addParticipant);
 
       // Set up room event listeners
-      room.on('participantConnected', addParticipant);
-      room.on('participantDisconnected', removeParticipant);
-      room.on('dominantSpeakerChanged', participant => {
+      connectedRoom.on('participantConnected', addParticipant);
+      connectedRoom.on('participantDisconnected', removeParticipant);
+      connectedRoom.on('dominantSpeakerChanged', participant => {
         console.log('🗣️ Dominant speaker changed:', participant?.identity || 'none');
         setDominantSpeaker(participant);
       });
 
-      room.on('disconnected', (room, error) => {
+      connectedRoom.on('disconnected', (room, error) => {
         console.log('📞 Disconnected from room:', room.name, error);
         handleRoomDisconnected();
       });
@@ -499,9 +596,9 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
       // Notify parent component
       if (onRoomJoined) {
         onRoomJoined({
-          roomName: room.name,
+          roomName: connectedRoom.name,
           identity: identity,
-          participants: room.participants.size
+          participants: connectedRoom.participants.size
         });
       }
 
@@ -525,8 +622,8 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
 
   // Leave room
   const leaveRoom = () => {
-    if (room) {
-      room.disconnect();
+    if (room && room.state !== 'disconnected') {
+      try { room.disconnect(); } catch (_) {}
     }
     stopAudioTranscription();
     handleRoomDisconnected();
@@ -537,62 +634,125 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
     cleanupLocalTracks();
     setRoom(null);
 
-    // Reset participants but keep Madara Uchiha bot
-    setParticipants(() => {
-      const resetParticipants = new Map();
-      const madaraBot = {
-        identity: 'Madara Uchiha',
-        sid: 'AI-BOT-MADARA',
-        isAIBot: true,
-        state: 'connected',
-        audioTracks: new Map(),
-        videoTracks: new Map()
-      };
-      resetParticipants.set('AI-BOT-MADARA', madaraBot);
-      return resetParticipants;
-    });
+    // Reset participants to empty list
+    setParticipants(new Map());
 
     setDominantSpeaker(null);
     setRoomState('disconnected');
     remoteVideosRef.current.clear();
+    
+    // Clear bot polling interval when leaving room
+    if (window.botPollingInterval) {
+      clearInterval(window.botPollingInterval);
+      window.botPollingInterval = null;
+    }
 
     if (onRoomLeft) {
       onRoomLeft();
     }
   };
 
-  // Update participants count for parent component
-  const updateParticipantsCount = useCallback(() => {
-    if (onParticipantsChange) {
-      const participantList = Array.from(participants.values()).map(p => ({
-        sid: p.sid,
-        identity: p.identity,
+  // Keep parent informed of participant/local state changes without causing loops
+  const lastParticipantsKeyRef = useRef('');
+
+  useEffect(() => {
+    if (!onParticipantsChange) return;
+    if (!room || roomState !== 'connected') return;
+
+    const participantList = Array.from(participants.values()).map(p => ({
+      sid: p.sid,
+      identity: p.identity,
+      isLocal: false,
+      audioEnabled: p.audioTracks ? (p.audioTracks.size > 0 && Array.from(p.audioTracks.values())[0]?.isEnabled) : !!p.isAIBot,
+      videoEnabled: p.videoTracks ? (p.videoTracks.size > 0 && Array.from(p.videoTracks.values())[0]?.isEnabled) : false,
+    }));
+
+    participantList.unshift({
+      sid: 'local',
+      identity: identity,
+      isLocal: true,
+      audioEnabled: isAudioEnabled,
+      videoEnabled: isVideoEnabled,
+    });
+
+    if (isAIBotConnected) {
+      participantList.push({
+        sid: 'AI-BOT-MADARA',
+        identity: 'Madara Uchiha',
         isLocal: false,
-        audioEnabled: p.audioTracks ? (p.audioTracks.size > 0 && Array.from(p.audioTracks.values())[0]?.isEnabled) : p.isAIBot,
-        videoEnabled: p.videoTracks ? (p.videoTracks.size > 0 && Array.from(p.videoTracks.values())[0]?.isEnabled) : false,
-      }));
-
-      // Add local participant
-      participantList.unshift({
-        sid: 'local',
-        identity: identity,
-        isLocal: true,
-        audioEnabled: isAudioEnabled,
-        videoEnabled: isVideoEnabled,
+        audioEnabled: false,
+        videoEnabled: false,
+        isAIBot: true
       });
-
-      onParticipantsChange(participantList);
     }
-  }, [onParticipantsChange, participants, identity, isAudioEnabled, isVideoEnabled]);
 
-  // Update participants count when state changes - DISABLED TO PREVENT INFINITE LOOP
-  // useEffect(() => {
-  //   updateParticipantsCount();
-  // }, [updateParticipantsCount]);
+    // Create a stable key to detect changes
+    const key = JSON.stringify(participantList.map(p => ({ s: p.sid, i: p.identity, l: !!p.isLocal, a: !!p.audioEnabled, v: !!p.videoEnabled })));
+    if (key === lastParticipantsKeyRef.current) return;
+    lastParticipantsKeyRef.current = key;
+
+    onParticipantsChange(participantList);
+  }, [onParticipantsChange, participants, identity, isAudioEnabled, isVideoEnabled, isAIBotConnected, room, roomState]);
 
   // ========================
   // MEDIA CONTROLS
   // ========================
+
+  // Start recording via backend recording rules
+  const startRecording = async () => {
+    try {
+      if (!room?.name) {
+        setError('Room not connected.');
+        return;
+      }
+      const response = await fetch(`http://localhost:3001/rooms/${encodeURIComponent(room.name)}/recordings/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' }
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || 'Failed to start recording');
+      }
+      setIsRecording(true);
+      console.log('🎥 Recording started:', data);
+
+      // Also start local transcription if not already running
+      if (!isListening) {
+        startAudioTranscription();
+      }
+    } catch (err) {
+      console.error('Start recording error:', err);
+      setError(`Start recording failed: ${err.message}`);
+    }
+  };
+
+  // Stop recording via backend recording rules
+  const stopRecording = async () => {
+    try {
+      if (!room?.name) {
+        setError('Room not connected.');
+        return;
+      }
+      const response = await fetch(`http://localhost:3001/rooms/${encodeURIComponent(room.name)}/recordings/stop`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' }
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || 'Failed to stop recording');
+      }
+      setIsRecording(false);
+      console.log('⏹️ Recording stopped:', data);
+
+      // Also stop local transcription
+      if (isListening) {
+        stopAudioTranscription();
+      }
+    } catch (err) {
+      console.error('Stop recording error:', err);
+      setError(`Stop recording failed: ${err.message}`);
+    }
+  };
 
   // Toggle video
   const toggleVideo = async () => {
@@ -679,6 +839,12 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
         room.disconnect();
       }
       cleanupLocalTracks();
+      
+      // Clear bot polling interval
+      if (window.botPollingInterval) {
+        clearInterval(window.botPollingInterval);
+        window.botPollingInterval = null;
+      }
     };
   }, []);
 
@@ -824,7 +990,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
           ))}
 
           {/* Empty slots for AI bot if not connected */}
-          {totalParticipants < 2 && (
+          {totalParticipants < 1 && (
             <div className="relative aspect-video bg-slate-800 rounded-lg overflow-hidden border-2 border-dashed border-slate-600 flex items-center justify-center">
               <div className="text-center text-slate-400">
                 <Loader2 className="w-8 h-8 animate-spin mx-auto mb-2" />
@@ -874,6 +1040,21 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
 
           <div className="h-8 w-px bg-slate-600 mx-2"></div>
 
+          {/* Recording controls */}
+          {room && (
+            <button
+              onClick={() => (isRecording ? stopRecording() : startRecording())}
+              className={`p-3 rounded-full transition-all ${
+                isRecording
+                  ? 'bg-red-500 hover:bg-red-600 text-white'
+                  : 'bg-slate-700 hover:bg-slate-600 text-white'
+              }`}
+              title={isRecording ? 'Stop Recording' : 'Start Recording'}
+            >
+              {isRecording ? '⏹️' : '⏺️'}
+            </button>
+          )}
+
           <button
             onClick={leaveRoom}
             className="p-3 rounded-full bg-red-500 hover:bg-red-600 text-white transition-all"
@@ -887,39 +1068,69 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
         <div className="bg-slate-800 px-6 py-4 border-t border-slate-700">
           <div className="flex items-center justify-between mb-2">
             <div className="flex items-center space-x-2">
-              <h4 className="text-white font-medium">Live Audio Transcription</h4>
+              <h4 className="text-white font-medium">Live Audio Transcription & Recording</h4>
               {isListening && (
                 <div className="flex items-center space-x-1 text-green-400">
                   <div className="w-2 h-2 bg-green-400 rounded-full animate-pulse"></div>
-                  <span className="text-xs">Listening...</span>
+                  <span className="text-xs">Transcribing mic...</span>
                 </div>
               )}
             </div>
-            <button
-              onClick={() => {
-                console.log('🎤 Transcription button clicked, isListening:', isListening);
-                if (isListening) {
-                  stopAudioTranscription();
-                } else {
-                  startAudioTranscription();
-                }
-              }}
-              className={`px-3 py-1 rounded text-xs font-medium transition-all ${
-                isListening
-                  ? 'bg-red-500 hover:bg-red-600 text-white'
-                  : 'bg-green-500 hover:bg-green-600 text-white'
-              }`}
-            >
-              {isListening ? 'Stop' : 'Start'} Recording
-            </button>
+            <div className="flex space-x-2">
+              <button
+                onClick={() => {
+                  console.log('🎤 Transcription button clicked, isListening:', isListening);
+                  if (isListening) {
+                    stopAudioTranscription();
+                  } else {
+                    startAudioTranscription();
+                  }
+                }}
+                className={`px-3 py-1 rounded text-xs font-medium transition-all ${
+                  isListening
+                    ? 'bg-red-500 hover:bg-red-600 text-white'
+                    : 'bg-green-500 hover:bg-green-600 text-white'
+                }`}
+              >
+                {isListening ? 'Stop' : 'Start'} Transcription
+              </button>
+              {room && (
+                <button
+                  onClick={() => (isRecording ? stopRecording() : startRecording())}
+                  className={`px-3 py-1 rounded text-xs font-medium transition-all ${
+                    isRecording ? 'bg-red-500 hover:bg-red-600 text-white' : 'bg-slate-600 hover:bg-slate-700 text-white'
+                  }`}
+                >
+                  {isRecording ? 'Stop Room Recording' : 'Start Room Recording'}
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  setAudioTranscription('');
+                }}
+                className="px-3 py-1 rounded text-xs font-medium bg-slate-600 hover:bg-slate-700 text-white transition-all"
+              >
+                Clear
+              </button>
+            </div>
           </div>
           <div className="bg-slate-900 rounded-lg p-3 min-h-20 max-h-32 overflow-y-auto">
             {audioTranscription ? (
-              <p className="text-slate-300 text-sm leading-relaxed">{audioTranscription}</p>
+              <div className="space-y-1">
+                <p className="text-slate-300 text-sm leading-relaxed whitespace-pre-line">{audioTranscription}</p>
+                <div className="text-xs text-slate-500 mt-2">
+                  📝 Transcription is being processed by AI for interview analysis
+                </div>
+              </div>
             ) : (
-              <p className="text-slate-500 text-sm italic">
-                {isListening ? 'Listening for speech...' : 'Click "Start Recording" to begin audio transcription'}
-              </p>
+              <div className="text-center py-4">
+                <p className="text-slate-500 text-sm italic mb-2">
+                  {isListening ? 'Listening for speech...' : 'Click "Start Transcription" to begin audio recording and transcription'}
+                </p>
+                <div className="text-xs text-slate-600">
+                  🎯 AI will analyze your responses in real-time • 🎥 Session is being recorded for review
+                </div>
+              </div>
             )}
           </div>
         </div>

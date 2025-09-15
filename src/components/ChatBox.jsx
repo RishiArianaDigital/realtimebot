@@ -4,13 +4,20 @@ import { Send, MessageCircle } from 'lucide-react';
 const ChatBox = ({ messages, onSendMessage }) => {
   const [newMessage, setNewMessage] = useState('');
   const messagesEndRef = useRef(null);
+  const scrollContainerRef = useRef(null);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   };
 
   useEffect(() => {
-    scrollToBottom();
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const thresholdPx = 80; // only autoscroll if user is near bottom
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom <= thresholdPx) {
+      scrollToBottom();
+    }
   }, [messages]);
 
   const handleSendMessage = (e) => {
@@ -61,7 +68,7 @@ const ChatBox = ({ messages, onSendMessage }) => {
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 bg-slate-50">
+      <div ref={scrollContainerRef} className="flex-1 overflow-y-auto p-4 bg-slate-50">
         <div className="space-y-3">
           {messages.map((message) => (
             <div key={message.id} className="flex flex-col">

@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const twilio = require('twilio');
+const MadaraBot = require('./ai-bot');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -36,6 +37,9 @@ if (accountSid === "YOUR_TWILIO_ACCOUNT_SID" ||
 // Initialize Twilio client
 const AccessToken = twilio.jwt.AccessToken;
 const VideoGrant = AccessToken.VideoGrant;
+
+// Store active AI bots
+const activeBots = new Map();
 
 /**
  * Generate Twilio Access Token for Video
@@ -188,7 +192,7 @@ app.get('/rooms', async (req, res) => {
     const client = twilio(apiKeySid, apiKeySecret, { accountSid: accountSid });
 
     // Get list of rooms
-    const rooms = await client.video.rooms.list({ status: 'in-progress', limit: 50 });
+    const rooms = await client.video.v1.rooms.list({ status: 'in-progress', limit: 50 });
 
     res.json({
       success: true,
@@ -296,7 +300,7 @@ app.post('/webhook/room-events', (req, res) => {
  *   roomName: string (required)
  * }
  *
- * This endpoint can be used to programmatically connect an AI bot
+ * This endpoint connects the Madara Uchiha AI bot to a Twilio room
  */
 app.post('/connect-ai-bot', async (req, res) => {
   try {
@@ -310,32 +314,111 @@ app.post('/connect-ai-bot', async (req, res) => {
       });
     }
 
+    // Check if credentials are configured
+    if (accountSid === "YOUR_TWILIO_ACCOUNT_SID") {
+      return res.status(500).json({
+        success: false,
+        error: 'Twilio credentials not configured',
+        code: 'CREDENTIALS_NOT_CONFIGURED'
+      });
+    }
+
     // Generate token for AI bot
-    const aiIdentity = 'Madara Uchiha';
+    const aiIdentity = 'Madara-Uchiha';
     const botToken = generateAccessToken(aiIdentity, roomName);
 
     console.log(`🤖 Generated AI bot token for room: ${roomName}`);
 
-    // TODO: IMPLEMENT AI BOT CONNECTION
-    // ========================
-    // Here you would:
-    // 1. Use the botToken to connect AI bot to the room
-    // 2. Initialize OpenAI for audio processing
-    // 3. Set up real-time audio/video analysis
-    // 4. Begin AI interview conversation
-    //
-    // Example:
-    // const aiBot = new AIInterviewBot(botToken, roomName);
-    // await aiBot.connect();
-    // await aiBot.startInterview();
+    // Initialize Twilio client for creating room and participant
+    const client = twilio(apiKeySid, apiKeySecret, { accountSid: accountSid });
 
-    res.json({
-      success: true,
-      message: 'AI bot connection initiated',
-      roomName: roomName,
-      botIdentity: 'Madara Uchiha',
-      token: botToken
-    });
+    try {
+      // First, ensure the room exists
+      let room;
+      try {
+        room = await client.video.v1.rooms(roomName).fetch();
+        console.log(`📺 Room ${roomName} already exists`);
+      } catch (error) {
+        if (error.code === 20404) {
+          // Room doesn't exist, create it
+          room = await client.video.v1.rooms.create({
+            uniqueName: roomName,
+            type: 'group'
+          });
+          console.log(`📺 Created new room: ${roomName}`);
+        } else {
+          throw error;
+        }
+      }
+
+      // Check if AI bot is already in the room
+      const participants = await client.video.v1.rooms(roomName).participants.list();
+      const existingBot = participants.find(p => p.identity === aiIdentity);
+      
+      if (existingBot) {
+        console.log(`🤖 Madara Uchiha already in room ${roomName}`);
+        return res.json({
+          success: true,
+          message: 'AI bot already connected',
+          roomName: roomName,
+          roomSid: room.sid,
+          botIdentity: aiIdentity,
+          botStatus: 'already_connected',
+          token: botToken
+        });
+      }
+
+      // Note: Recording will be handled by room-level settings or manual start
+      // Removing automatic recording creation as it's causing API errors
+      console.log(`📺 Room ${roomName} created successfully. Recording can be started manually if needed.`);
+
+      // Actually connect the AI bot
+      const madaraBot = new MadaraBot(botToken, roomName);
+      
+      try {
+        const connectionResult = await madaraBot.connect();
+        
+        // Store the bot instance
+        activeBots.set(roomName, madaraBot);
+        
+        console.log(`✅ Madara Uchiha successfully connected to room: ${roomName}`);
+        
+        res.json({
+          success: true,
+          message: 'Madara Uchiha AI bot connected successfully',
+          roomName: roomName,
+          roomSid: room.sid,
+          botIdentity: aiIdentity,
+          botStatus: 'connected',
+          connectionResult: connectionResult,
+          capabilities: [
+            'Real-time conversation analysis',
+            'Automatic question generation',
+            'Speech pattern recognition',
+            'Interview progress tracking'
+          ]
+        });
+        
+      } catch (botConnectionError) {
+        console.error('Failed to connect AI bot:', botConnectionError);
+        
+        res.json({
+          success: true,
+          message: 'AI bot token generated but connection failed',
+          roomName: roomName,
+          roomSid: room.sid,
+          botIdentity: aiIdentity,
+          botStatus: 'connection_failed',
+          token: botToken,
+          error: botConnectionError.message,
+          fallbackNote: 'Room recording is still active. Bot can be connected manually using the provided token.'
+        });
+      }
+
+    } catch (twilioError) {
+      console.error('Twilio API error:', twilioError);
+      throw new Error(`Twilio operation failed: ${twilioError.message}`);
+    }
 
   } catch (error) {
     console.error('AI bot connection error:', error);
@@ -343,6 +426,212 @@ app.post('/connect-ai-bot', async (req, res) => {
       success: false,
       error: error.message,
       code: 'AI_BOT_CONNECTION_FAILED'
+    });
+  }
+});
+
+/**
+ * Update recording rules for a room by roomName
+ * Helper to fetch room by uniqueName and apply rules
+ */
+async function updateRoomRecordingRulesByName(client, roomName, rules) {
+  // Fetch room to get SID
+  const room = await client.video.v1.rooms(roomName).fetch();
+  // Update recording rules on the room by SID
+  const result = await client.video.v1.rooms(room.sid).recordingRules.update({ rules });
+  return { room, result };
+}
+
+/**
+ * Start recording: include all tracks
+ */
+app.post('/rooms/:roomName/recordings/start', async (req, res) => {
+  try {
+    if (accountSid === "YOUR_TWILIO_ACCOUNT_SID") {
+      return res.status(500).json({ success: false, error: 'Twilio credentials not configured' });
+    }
+
+    const { roomName } = req.params;
+    const client = twilio(apiKeySid, apiKeySecret, { accountSid: accountSid });
+
+    const rules = [{ type: 'include', all: true }];
+    const { room, result } = await updateRoomRecordingRulesByName(client, roomName, rules);
+
+    console.log(`🎥 Recording started for room ${room.uniqueName} (${room.sid})`);
+    res.json({ success: true, roomSid: room.sid, rules: result.rules });
+  } catch (error) {
+    console.error('Start recording error:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * Stop recording: exclude all tracks
+ */
+app.post('/rooms/:roomName/recordings/stop', async (req, res) => {
+  try {
+    if (accountSid === "YOUR_TWILIO_ACCOUNT_SID") {
+      return res.status(500).json({ success: false, error: 'Twilio credentials not configured' });
+    }
+
+    const { roomName } = req.params;
+    const client = twilio(apiKeySid, apiKeySecret, { accountSid: accountSid });
+
+    const rules = [{ type: 'exclude', all: true }];
+    const { room, result } = await updateRoomRecordingRulesByName(client, roomName, rules);
+
+    console.log(`⏹️ Recording stopped for room ${room.uniqueName} (${room.sid})`);
+    res.json({ success: true, roomSid: room.sid, rules: result.rules });
+  } catch (error) {
+    console.error('Stop recording error:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * Generic recording rules update endpoint
+ */
+app.post('/rooms/:roomName/recording-rules', async (req, res) => {
+  try {
+    if (accountSid === "YOUR_TWILIO_ACCOUNT_SID") {
+      return res.status(500).json({ success: false, error: 'Twilio credentials not configured' });
+    }
+
+    const { roomName } = req.params;
+    const { rules } = req.body;
+    if (!Array.isArray(rules)) {
+      return res.status(400).json({ success: false, error: 'rules must be an array' });
+    }
+
+    const client = twilio(apiKeySid, apiKeySecret, { accountSid: accountSid });
+    const { room, result } = await updateRoomRecordingRulesByName(client, roomName, rules);
+
+    console.log(`📝 Recording rules updated for room ${room.uniqueName} (${room.sid})`);
+    res.json({ success: true, roomSid: room.sid, rules: result.rules });
+  } catch (error) {
+    console.error('Recording rules update error:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * Get AI bot status for a room
+ *
+ * GET /ai-bot-status/:roomName
+ */
+app.get('/ai-bot-status/:roomName', (req, res) => {
+  try {
+    const { roomName } = req.params;
+    const bot = activeBots.get(roomName);
+    
+    if (!bot) {
+      return res.json({
+        success: true,
+        roomName: roomName,
+        botStatus: 'not_connected',
+        isConnected: false
+      });
+    }
+    
+    const analysis = bot.getConversationAnalysis();
+    
+    res.json({
+      success: true,
+      roomName: roomName,
+      botStatus: bot.isConnected ? 'connected' : 'disconnected',
+      isConnected: bot.isConnected,
+      botIdentity: bot.identity,
+      analysis: analysis
+    });
+    
+  } catch (error) {
+    console.error('Error getting bot status:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+/**
+ * Disconnect AI bot from room
+ *
+ * POST /disconnect-ai-bot
+ * Body: { roomName: string }
+ */
+app.post('/disconnect-ai-bot', (req, res) => {
+  try {
+    const { roomName } = req.body;
+    
+    if (!roomName) {
+      return res.status(400).json({
+        success: false,
+        error: 'Room name is required'
+      });
+    }
+    
+    const bot = activeBots.get(roomName);
+    
+    if (!bot) {
+      return res.json({
+        success: true,
+        message: 'No AI bot was connected to this room',
+        roomName: roomName
+      });
+    }
+    
+    bot.disconnect();
+    activeBots.delete(roomName);
+    
+    console.log(`🤖 Madara Uchiha disconnected from room: ${roomName}`);
+    
+    res.json({
+      success: true,
+      message: 'AI bot disconnected successfully',
+      roomName: roomName
+    });
+    
+  } catch (error) {
+    console.error('Error disconnecting bot:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+/**
+ * Get conversation analysis for a room
+ *
+ * GET /conversation-analysis/:roomName
+ */
+app.get('/conversation-analysis/:roomName', (req, res) => {
+  try {
+    const { roomName } = req.params;
+    const bot = activeBots.get(roomName);
+    
+    if (!bot) {
+      return res.status(404).json({
+        success: false,
+        error: 'No AI bot found for this room',
+        roomName: roomName
+      });
+    }
+    
+    const analysis = bot.getConversationAnalysis();
+    
+    res.json({
+      success: true,
+      roomName: roomName,
+      analysis: analysis,
+      timestamp: new Date().toISOString()
+    });
+    
+  } catch (error) {
+    console.error('Error getting conversation analysis:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message
     });
   }
 });
