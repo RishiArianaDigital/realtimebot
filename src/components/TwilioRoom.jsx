@@ -280,7 +280,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
     try {
       console.log('🤖 Sending audio to OpenAI for processing:', transcriptionText);
 
-      const response = await fetch('http://localhost:3002/process-audio', {
+      const response = await fetch('http://localhost:3001/process-audio', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -297,15 +297,15 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
       if (data.success && data.aiResponse) {
         console.log('🎙️ AI Response received:', data.aiResponse.text);
 
-        // Add AI response to chat
-        if (onMessageReceived) {
-          onMessageReceived({
-            id: Date.now(),
-            sender: "Madara Uchiha",
-            message: data.aiResponse.text,
-            timestamp: new Date(),
-          });
-        }
+        // AI messages removed from chat - keeping chat empty for now
+        // if (onMessageReceived) {
+        //   onMessageReceived({
+        //     id: Date.now(),
+        //     sender: "AI Assistant",
+        //     message: data.aiResponse.text,
+        //     timestamp: new Date(),
+        //   });
+        // }
 
         // Play AI audio response
         if (data.aiResponse.audio) {
@@ -392,10 +392,11 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
           });
           console.log('🗣️ You said:', finalTranscript);
 
-          // Send to OpenAI for processing if we're in a room
+          // Send to OpenAI for processing if we're in a room (non-blocking)
           if (room && finalTranscript.trim().length > 2) {
             console.log('✅ Sending to AI - Room exists:', !!room, 'Text length:', finalTranscript.trim().length);
-            processAudioWithOpenAI(finalTranscript.trim());
+            // Process in background without blocking transcription
+            setTimeout(() => processAudioWithOpenAI(finalTranscript.trim()), 10);
           } else {
             console.log('❌ Not sending to AI - Room:', !!room, 'Text length:', finalTranscript.trim().length);
           }
@@ -679,7 +680,11 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
     try {
       console.log('🤖 Connecting Madara Uchiha AI Bot to room:', roomName);
 
-      const response = await fetch('http://localhost:3002/connect-ai-bot', {
+      // Add placeholder immediately for better UX
+      addBotPlaceholderParticipant();
+      setIsAIBotConnected(true);
+
+      const response = await fetch('http://localhost:3001/connect-ai-bot', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -698,15 +703,15 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
         console.log('🤖 Bot capabilities:', data.capabilities);
         console.log('🎯 Bot status:', data.botStatus);
         
-        // Add system message about AI bot connection
-        if (onMessageReceived) {
-          onMessageReceived({
-            id: Date.now(),
-            sender: "System",
-            message: `🤖 ${data.botIdentity} AI Interview Assistant has joined the room and is ready to conduct your interview.`,
-            timestamp: new Date(),
-          });
-        }
+        // System messages removed from chat - keeping chat empty for now
+        // if (onMessageReceived) {
+        //   onMessageReceived({
+        //     id: Date.now(),
+        //     sender: "System",
+        //     message: `🤖 ${data.botIdentity} AI Assistant has joined the room.`,
+        //     timestamp: new Date(),
+        //   });
+        // }
 
         // Start polling for bot status and messages
         startBotStatusPolling(roomName);
@@ -728,7 +733,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
   const startBotStatusPolling = (roomName) => {
     const pollInterval = setInterval(async () => {
       try {
-        const response = await fetch(`http://localhost:3002/ai-bot-status/${roomName}`);
+        const response = await fetch(`http://localhost:3001/ai-bot-status/${roomName}`);
         const data = await response.json();
         
         if (data.success && data.isConnected) {
@@ -747,7 +752,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
       } catch (error) {
         console.error('Error polling bot status:', error);
       }
-    }, 5000); // Poll every 5 seconds
+    }, 3000); // Poll every 3 seconds for faster updates
 
     // Store interval to clear it later
     window.botPollingInterval = pollInterval;
@@ -760,7 +765,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
   // Get access token from backend
   const getAccessToken = async (identity, roomName) => {
     try {
-      const response = await fetch('http://localhost:3002/get-token', {
+      const response = await fetch('http://localhost:3001/get-token', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -887,10 +892,8 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
 
       // Speech recognition will be started by a guarded effect when connected
 
-      // Auto-join Madara Uchiha AI bot
-      setTimeout(() => {
-        connectMadaraBot(roomName.trim());
-      }, 2000);
+      // Auto-join AI bot immediately (non-blocking)
+      setTimeout(() => connectMadaraBot(roomName.trim()), 100);
 
       // Notify parent component
       if (onRoomJoined) {
@@ -1012,7 +1015,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
         setError('Room not connected.');
         return;
       }
-      const response = await fetch(`http://localhost:3002/rooms/${encodeURIComponent(room.name)}/recordings/start`, {
+      const response = await fetch(`http://localhost:3001/rooms/${encodeURIComponent(room.name)}/recordings/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' }
       });
@@ -1040,7 +1043,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
         setError('Room not connected.');
         return;
       }
-      const response = await fetch(`http://localhost:3002/rooms/${encodeURIComponent(room.name)}/recordings/stop`, {
+      const response = await fetch(`http://localhost:3001/rooms/${encodeURIComponent(room.name)}/recordings/stop`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' }
       });

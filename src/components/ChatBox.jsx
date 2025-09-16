@@ -10,15 +10,16 @@ const ChatBox = ({ messages, onSendMessage }) => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   };
 
-  useEffect(() => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    const thresholdPx = 80; // only autoscroll if user is near bottom
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distanceFromBottom <= thresholdPx) {
-      scrollToBottom();
-    }
-  }, [messages]);
+  // Auto-scroll disabled to prevent unwanted scrolling behavior
+  // useEffect(() => {
+  //   const el = scrollContainerRef.current;
+  //   if (!el) return;
+  //   const thresholdPx = 80; // only autoscroll if user is near bottom
+  //   const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+  //   if (distanceFromBottom <= thresholdPx) {
+  //     scrollToBottom();
+  //   }
+  // }, [messages]);
 
   const handleSendMessage = (e) => {
     e.preventDefault();

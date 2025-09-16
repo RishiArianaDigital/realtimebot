@@ -7,7 +7,7 @@ const TwilioOpenAIBot = require('./twilio-openai-bot');
 const FreeOpenRouterBot = require('./free-openrouter-bot');
 
 const app = express();
-const PORT = process.env.PORT || 3001;
+const PORT = process.env.PORT || 3002;
 
 // Middleware
 app.use(cors({

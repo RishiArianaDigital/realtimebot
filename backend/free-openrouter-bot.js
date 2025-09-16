@@ -41,7 +41,7 @@ class FreeOpenRouterBot {
     this.conversationHistory = [
       {
         role: 'system',
-        content: `You are a helpful AI voice assistant. Respond naturally and directly to what the user says. Keep responses concise (1-2 sentences). Be conversational and friendly. If they say "hi", say "hi" back. If they ask a question, answer it directly. Don't act like an interviewer unless specifically asked.`
+        content: `You are a friendly person in a conversation. Keep responses very short - 1-5 words only. Be natural and direct. Never say you're AI. Examples: "Hi!" "Sure!" "Cool!" "Nice." "Sounds good." "Got it." Never use long sentences or explanations.`
       }
     ];
 
@@ -136,9 +136,8 @@ class FreeOpenRouterBot {
 
     } catch (error) {
       console.error('❌ Whisper transcription failed:', error);
-
       // Fallback: Return placeholder text
-      return "Could you please repeat that? I didn't catch what you said.";
+      return "Sorry?";
     }
   }
 
@@ -162,9 +161,9 @@ class FreeOpenRouterBot {
       const response = await axios.post('https://openrouter.ai/api/v1/chat/completions', {
         model: this.config.model,
         messages: this.conversationHistory,
-        max_tokens: 150, // Reduced for faster responses
-        temperature: 0.7,
-        top_p: 0.9,
+        max_tokens: 15, // Ultra short for speed
+        temperature: 0.2, // Very low for consistent brief responses
+        top_p: 0.3,
         stream: false
       }, {
         headers: {
@@ -173,7 +172,7 @@ class FreeOpenRouterBot {
           'HTTP-Referer': 'https://github.com/RishiArianaDigital/Zoombot',
           'X-Title': 'AI Voice Assistant'
         },
-        timeout: 10000 // 10 second timeout for faster responses
+        timeout: 3000 // 3 second timeout for faster responses
       });
 
       console.log('📥 OpenRouter response:', JSON.stringify(response.data, null, 2));
@@ -205,20 +204,22 @@ class FreeOpenRouterBot {
           }
 
           // If no good match found, use fallback based on context
-          if (!aiResponse || aiResponse.trim().length < 15) {
+          if (!aiResponse || aiResponse.trim().length < 5) {
             const lastUserMessage = this.conversationHistory[this.conversationHistory.length - 1];
             const userContent = lastUserMessage?.content?.toLowerCase() || '';
 
             if (!lastUserMessage || userContent.includes('hi') || userContent.includes('hello')) {
-              aiResponse = "Hi there! How can I help you today?";
-            } else if (userContent.includes('name') || userContent.includes('my name')) {
-              aiResponse = "Nice to meet you! What would you like to talk about?";
+              aiResponse = "Hi there!";
+            } else if (userContent.includes('new york') || userContent.includes('city')) {
+              aiResponse = "Big city!";
+            } else if (userContent.includes('name')) {
+              aiResponse = "Nice!";
             } else if (userContent.includes('how are you')) {
-              aiResponse = "I'm doing well, thank you! How are you doing?";
-            } else if (userContent.includes('what') || userContent.includes('how') || userContent.includes('why')) {
-              aiResponse = "That's a great question! Let me think about that for you.";
+              aiResponse = "Good!";
+            } else if (userContent.includes('what') || userContent.includes('how') || userContent.includes('why') || userContent.includes('tell me')) {
+              aiResponse = "Interesting!";
             } else {
-              aiResponse = "I understand. Is there anything specific you'd like to know or talk about?";
+              aiResponse = "Cool!";
             }
           }
         }
@@ -227,6 +228,22 @@ class FreeOpenRouterBot {
       }
 
       aiResponse = aiResponse.trim();
+
+      // If the response is just echoing the user input, use fallback
+      const lastUserMessage = this.conversationHistory[this.conversationHistory.length - 1];
+      const userContent = lastUserMessage?.content?.toLowerCase() || '';
+      if (aiResponse.toLowerCase().includes(userContent) && userContent.length > 5) {
+        console.log('🔄 Detected echo response, using contextual fallback');
+        if (userContent.includes('new york') || userContent.includes('city')) {
+          aiResponse = "Big city!";
+        } else if (userContent.includes('hi') || userContent.includes('hello')) {
+          aiResponse = "Hi there!";
+        } else if (userContent.includes('tell me')) {
+          aiResponse = "Interesting!";
+        } else {
+          aiResponse = "Cool!";
+        }
+      }
 
       // Add AI response to conversation history (only if not empty)
       if (aiResponse && aiResponse.trim().length > 0) {
@@ -251,13 +268,13 @@ class FreeOpenRouterBot {
     } catch (error) {
       console.error('❌ OpenRouter processing failed:', error);
 
-      // Fallback responses for professional interviewer
+      // Fallback responses - keep very short
       const fallbackResponses = [
-        "Could you tell me more about your technical experience and background?",
-        "What programming languages and technologies are you most comfortable with?",
-        "Can you describe a challenging project you've worked on recently?",
-        "How do you approach problem-solving when debugging complex issues?",
-        "What interests you most about this role and our technology stack?"
+        "Tell me more.",
+        "Interesting.",
+        "Go on.",
+        "I see.",
+        "Cool."
       ];
 
       return fallbackResponses[Math.floor(Math.random() * fallbackResponses.length)];
@@ -407,12 +424,12 @@ class FreeOpenRouterBot {
 
   async generateGreeting() {
     try {
-      const greeting = await this.processWithOpenRouter("Say a simple friendly greeting like 'Hi there! I'm your AI assistant.'");
+      const greeting = await this.processWithOpenRouter("Just say 'Hi!'");
       console.log('👋 Initial greeting generated:', greeting);
       return greeting;
     } catch (error) {
       console.error('❌ Greeting generation failed:', error);
-      return "Hi there! I'm your AI voice assistant. How can I help you today?";
+      return "Hi!";
     }
   }
 
