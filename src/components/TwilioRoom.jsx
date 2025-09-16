@@ -24,6 +24,9 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
   const recognitionRef = useRef(null);
   const [error, setError] = useState(null);
   const shouldListenRef = useRef(false);
+  const isStartingRecognitionRef = useRef(false);
+  const lastRecognitionStartAtRef = useRef(0);
+  const lastRecognitionEndAtRef = useRef(0);
 
   // Local participant state
   const [isVideoEnabled, setIsVideoEnabled] = useState(true);
@@ -270,125 +273,10 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
   };
 
   // ========================
-  // AUDIO TRANSCRIPTION
-  // ========================
-
-  const startAudioTranscription = () => {
-    // Only allow transcription when connected to a room
-    if (!room || roomState !== 'connected') {
-      console.log('Transcription blocked: not connected to a room');
-      return;
-    }
-
-    if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
-      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-      const recognition = new SpeechRecognition();
-
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.lang = 'en-US';
-      recognition.maxAlternatives = 1;
-      // Remove serviceURI as it's deprecated and can cause issues
-      // recognition.serviceURI = 'wss://www.google.com/speech-api/v2/recognize';
-
-      recognition.onstart = () => {
-        setIsListening(true);
-        console.log('🎤 Audio transcription started');
-      };
-
-      recognition.onresult = (event) => {
-        let finalTranscript = '';
-        let interimTranscript = '';
-
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const transcript = event.results[i][0].transcript;
-          if (event.results[i].isFinal) {
-            finalTranscript += transcript + ' ';
-          } else {
-            interimTranscript += transcript;
-          }
-        }
-
-        if (finalTranscript) {
-          // Remove trailing interim line before appending the finalized text to avoid duplicates
-          setAudioTranscription(prev => {
-            const lines = prev.split('\n');
-            if (lines.length && lines[lines.length - 1].startsWith('...')) {
-              lines.pop();
-            }
-            const base = lines.join('\n');
-            const separator = base ? (base.endsWith('\n') ? '' : '\n') : '';
-            return base + separator + finalTranscript.trim() + ' ';
-          });
-          console.log('🗣️ You said:', finalTranscript);
-
-          // Send to OpenAI for processing if we're in a room
-          if (room && finalTranscript.trim().length > 5) {
-            processAudioWithOpenAI(finalTranscript.trim());
-          }
-        }
-
-        // Show interim results for faster feedback (single rolling line)
-        if (interimTranscript && !finalTranscript) {
-          setAudioTranscription(prev => {
-            const lines = prev.split('\n');
-            const lastLine = lines[lines.length - 1] || '';
-            if (lastLine.startsWith('...')) {
-              lines[lines.length - 1] = '...' + interimTranscript;
-            } else {
-              lines.push('...' + interimTranscript);
-            }
-            return lines.join('\n');
-          });
-        }
-      };
-
-      recognition.onerror = (event) => {
-        console.error('Speech recognition error:', event.error);
-        setIsListening(false);
-
-        // Do not auto-restart on network errors
-        if (event.error === 'network') {
-          recognitionRef.current = null;
-          shouldListenRef.current = false;
-          return;
-        }
-      };
-
-      recognition.onend = () => {
-        setIsListening(false);
-        console.log('🔇 Audio transcription ended');
-
-        // Auto-restart only if user explicitly requested and still connected
-        setTimeout(() => {
-          if (shouldListenRef.current && room && roomState === 'connected') {
-            console.log('🔄 Auto-restarting speech recognition after end');
-            startAudioTranscription();
-          }
-        }, 500);
-      };
-
-      recognitionRef.current = recognition;
-      recognition.start();
-      shouldListenRef.current = true;
-    } else {
-      console.warn('Speech Recognition not supported in this browser');
-    }
-  };
-
-  const stopAudioTranscription = () => {
-    if (recognitionRef.current) {
-      recognitionRef.current.stop();
-      setIsListening(false);
-    }
-    shouldListenRef.current = false;
-  };
-
-  // ========================
   // OPENAI AUDIO PROCESSING
   // ========================
 
-  const processAudioWithOpenAI = async (transcriptionText) => {
+  const processAudioWithOpenAI = useCallback(async (transcriptionText) => {
     try {
       console.log('🤖 Sending audio to OpenAI for processing:', transcriptionText);
 
@@ -422,18 +310,169 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
         // Play AI audio response
         if (data.aiResponse.audio) {
           console.log('🎵 Received AI audio response, triggering playback...');
-          playAIAudioResponse(data.aiResponse.audio);
+          playAIAudioResponse(data.aiResponse.audio, data.aiResponse.text);
         } else {
           console.log('⚠️ No audio data received from AI response');
+          // Fallback: try browser TTS so the user hears something
+          await playBrowserTTS(data.aiResponse.text);
         }
       }
 
     } catch (error) {
       console.error('Error processing audio with OpenAI:', error);
     }
+  }, [room, identity, onMessageReceived]);
+
+  // ========================
+  // AUDIO TRANSCRIPTION
+  // ========================
+
+  const startAudioTranscription = useCallback(() => {
+    console.log('🎤 startAudioTranscription called - Room:', !!room, 'State:', roomState, 'IsListening:', isListening);
+
+    // Only allow transcription when connected to a room
+    if (!room || roomState !== 'connected') {
+      console.log('❌ Transcription blocked: not connected to a room. Room:', !!room, 'State:', roomState);
+      return;
+    }
+
+    // Don't start if already listening
+    if (isListening) {
+      console.log('⚠️ Already listening, skipping start');
+      return;
+    }
+
+    // Guard against double-starts in quick succession
+    if (isStartingRecognitionRef.current || recognitionRef.current) {
+      console.log('⚠️ Recognition is starting or already active, skipping');
+      return;
+    }
+
+    if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
+      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      const recognition = new SpeechRecognition();
+
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = 'en-US';
+      recognition.maxAlternatives = 1;
+      // Remove serviceURI as it's deprecated and can cause issues
+      // recognition.serviceURI = 'wss://www.google.com/speech-api/v2/recognize';
+
+      recognition.onstart = () => {
+        setIsListening(true);
+        isStartingRecognitionRef.current = false;
+        lastRecognitionStartAtRef.current = Date.now();
+        console.log('🎤 Audio transcription started');
+      };
+
+      recognition.onresult = (event) => {
+        let finalTranscript = '';
+        let interimTranscript = '';
+
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const transcript = event.results[i][0].transcript;
+          if (event.results[i].isFinal) {
+            finalTranscript += transcript + ' ';
+          } else {
+            interimTranscript += transcript;
+          }
+        }
+
+        if (finalTranscript) {
+          // Remove trailing interim line before appending the finalized text to avoid duplicates
+          setAudioTranscription(prev => {
+            const lines = prev.split('\n');
+            if (lines.length && lines[lines.length - 1].startsWith('...')) {
+              lines.pop();
+            }
+            const base = lines.join('\n');
+            const separator = base ? (base.endsWith('\n') ? '' : '\n') : '';
+            return base + separator + finalTranscript.trim() + ' ';
+          });
+          console.log('🗣️ You said:', finalTranscript);
+
+          // Send to OpenAI for processing if we're in a room
+          if (room && finalTranscript.trim().length > 2) {
+            console.log('✅ Sending to AI - Room exists:', !!room, 'Text length:', finalTranscript.trim().length);
+            processAudioWithOpenAI(finalTranscript.trim());
+          } else {
+            console.log('❌ Not sending to AI - Room:', !!room, 'Text length:', finalTranscript.trim().length);
+          }
+        }
+
+        // Show interim results for faster feedback (single rolling line)
+        if (interimTranscript && !finalTranscript) {
+          setAudioTranscription(prev => {
+            const lines = prev.split('\n');
+            const lastLine = lines[lines.length - 1] || '';
+            if (lastLine.startsWith('...')) {
+              lines[lines.length - 1] = '...' + interimTranscript;
+            } else {
+              lines.push('...' + interimTranscript);
+            }
+            return lines.join('\n');
+          });
+        }
+      };
+
+      recognition.onerror = (event) => {
+        console.error('Speech recognition error:', event.error);
+        setIsListening(false);
+        isStartingRecognitionRef.current = false;
+
+        // Do not auto-restart on network errors
+        if (event.error === 'network') {
+          recognitionRef.current = null;
+          shouldListenRef.current = false;
+          return;
+        }
+
+        // For certain errors, don't auto-restart
+        if (['not-allowed', 'service-not-allowed', 'bad-grammar', 'language-not-supported'].includes(event.error)) {
+          recognitionRef.current = null;
+          shouldListenRef.current = false;
+          return;
+        }
+      };
+
+      recognition.onend = () => {
+        setIsListening(false);
+        recognitionRef.current = null;
+        lastRecognitionEndAtRef.current = Date.now();
+        console.log('🔇 Audio transcription ended');
+
+        // Auto-restart only if user explicitly requested and still connected
+        setTimeout(() => {
+          // Cooldown to avoid flapping
+          const timeSinceEnd = Date.now() - lastRecognitionEndAtRef.current;
+          if (shouldListenRef.current && room && roomState === 'connected' && timeSinceEnd > 1500) {
+            console.log('🔄 Auto-restarting speech recognition after end');
+            startAudioTranscription();
+          }
+        }, 700);
+      };
+
+      recognitionRef.current = recognition;
+      isStartingRecognitionRef.current = true;
+      recognition.start();
+      shouldListenRef.current = true;
+    } else {
+      console.warn('Speech Recognition not supported in this browser');
+    }
+  }, [room, roomState, isListening, processAudioWithOpenAI]);
+
+  const stopAudioTranscription = () => {
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      setIsListening(false);
+    }
+    shouldListenRef.current = false;
+    isStartingRecognitionRef.current = false;
+    recognitionRef.current = null;
   };
 
-  const playAIAudioResponse = async (audioData) => {
+  const playAIAudioResponse = async (audioData, textFallback) => {
     try {
       console.log('🔊 Playing AI audio response...');
 
@@ -464,15 +503,33 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
       const audioUrl = URL.createObjectURL(audioBlob);
       const audio = new Audio(audioUrl);
 
+      // Pause recognition while audio plays to prevent echo/feedback loops from TTS
+      const wasListening = isListening;
+      if (wasListening) {
+        try { recognitionRef.current?.stop(); } catch (_) {}
+        shouldListenRef.current = true; // indicate we want to resume after
+      }
+
       audio.play().then(() => {
         console.log('✅ AI audio response playing');
-      }).catch(error => {
+      }).catch(async error => {
         console.error('Error playing AI audio:', error);
+        // If playback blocked or failed, fallback to browser TTS if text available
+        if (audioData.text || textFallback) {
+          console.log('🛟 Falling back to browser TTS for AI response');
+          await playBrowserTTS(audioData.text || textFallback);
+        }
       });
 
       // Clean up URL after playing
       audio.onended = () => {
         URL.revokeObjectURL(audioUrl);
+        // Attempt to resume recognition after audio completes
+        setTimeout(() => {
+          if (shouldListenRef.current && room && roomState === 'connected' && !isListening) {
+            startAudioTranscription();
+          }
+        }, 500);
       };
 
     } catch (error) {
@@ -513,6 +570,13 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
       }
 
       const utterance = new SpeechSynthesisUtterance(cleanText);
+
+      // Pause recognition while speaking to avoid echo and flapping
+      const wasListening = isListening;
+      if (wasListening) {
+        try { recognitionRef.current?.stop(); } catch (_) {}
+        shouldListenRef.current = true;
+      }
 
       // Wait for voices to load (important for some browsers)
       const loadVoices = () => {
@@ -566,6 +630,12 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
 
       utterance.onend = () => {
         console.log('✅ Browser TTS completed speaking');
+        // Try to resume recognition shortly after TTS completes
+        setTimeout(() => {
+          if (shouldListenRef.current && room && roomState === 'connected' && !isListening) {
+            startAudioTranscription();
+          }
+        }, 500);
       };
 
       utterance.onerror = (error) => {
@@ -805,10 +875,17 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
         }
       }
 
-      // Start audio transcription with delay to ensure connection is stable
-      setTimeout(() => {
-        startAudioTranscription();
-      }, 1000);
+      // Enable audio context immediately
+      if (window.speechSynthesis) {
+        try {
+          window.speechSynthesis.speak(new SpeechSynthesisUtterance(' ')); // Minimal utterance to enable audio
+          console.log('✅ Audio context enabled');
+        } catch (e) {
+          console.log('⚠️ Audio context enable failed:', e);
+        }
+      }
+
+      // Speech recognition will be started by a guarded effect when connected
 
       // Auto-join Madara Uchiha AI bot
       setTimeout(() => {
@@ -915,6 +992,14 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
 
     onParticipantsChange(participantList);
   }, [onParticipantsChange, participants, identity, isAudioEnabled, isVideoEnabled, isAIBotConnected, room, roomState]);
+
+  // Auto-start speech recognition when room becomes connected (single guarded start)
+  useEffect(() => {
+    if (!room || roomState !== 'connected') return;
+    if (isListening || isStartingRecognitionRef.current || recognitionRef.current) return;
+    console.log('🎤 Room connected! Starting speech recognition (guarded)...');
+    startAudioTranscription();
+  }, [room, roomState, isListening, startAudioTranscription]);
 
   // ========================
   // MEDIA CONTROLS
@@ -1284,13 +1369,21 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
           >
             <PhoneOff className="w-5 h-5" />
           </button>
+          {/* Test TTS to unlock audio autoplay policies */}
+          <button
+            onClick={() => playBrowserTTS('Audio unlocked. Hello! I am ready to speak when needed.')}
+            className="ml-2 px-3 py-2 rounded bg-slate-700 hover:bg-slate-600 text-white text-xs"
+            title="Test TTS"
+          >
+            Test TTS
+          </button>
         </div>
 
         {/* Audio Transcription Display */}
         <div className="bg-slate-800 px-6 py-4 border-t border-slate-700">
           <div className="flex items-center justify-between mb-2">
             <div className="flex items-center space-x-2">
-              <h4 className="text-white font-medium">Live Audio Transcription & Recording</h4>
+              <h4 className="text-white font-medium">AI Voice Interview (Automatic)</h4>
               {isListening && (
                 <div className="flex items-center space-x-1 text-green-400">
                   <div className="w-2 h-2 bg-green-400 rounded-full animate-pulse"></div>
@@ -1299,23 +1392,16 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
               )}
             </div>
             <div className="flex space-x-2">
-              <button
-                onClick={() => {
-                  console.log('🎤 Transcription button clicked, isListening:', isListening);
-                  if (isListening) {
-                    stopAudioTranscription();
-                  } else {
-                    startAudioTranscription();
-                  }
-                }}
-                className={`px-3 py-1 rounded text-xs font-medium transition-all ${
+              {/* Status indicator only - transcription is automatic */}
+              <div
+                className={`px-3 py-1 rounded text-xs font-medium ${
                   isListening
-                    ? 'bg-red-500 hover:bg-red-600 text-white'
-                    : 'bg-green-500 hover:bg-green-600 text-white'
+                    ? 'bg-green-500 text-white'
+                    : 'bg-slate-600 text-gray-300'
                 }`}
               >
-                {isListening ? 'Stop' : 'Start'} Transcription
-              </button>
+                Auto-Transcription: {isListening ? 'Active' : 'Inactive'}
+              </div>
               {room && (
                 <button
                   onClick={() => (isRecording ? stopRecording() : startRecording())}
@@ -1334,16 +1420,6 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
               >
                 Clear
               </button>
-
-              {/* Test TTS Button */}
-              <button
-                onClick={() => {
-                  playBrowserTTS("Hello, I'm your AI interviewer. This is a test of the text to speech system. The audio is working correctly.", "onyx");
-                }}
-                className="px-3 py-1 rounded text-xs font-medium bg-blue-600 hover:bg-blue-700 text-white transition-all"
-              >
-                Test TTS
-              </button>
             </div>
           </div>
           <div className="bg-slate-900 rounded-lg p-3 min-h-20 max-h-32 overflow-y-auto">
@@ -1357,10 +1433,10 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
             ) : (
               <div className="text-center py-4">
                 <p className="text-slate-500 text-sm italic mb-2">
-                  {isListening ? 'Listening for speech...' : 'Click "Start Transcription" to begin audio recording and transcription'}
+                  {isListening ? 'Listening for speech...' : 'Automatic speech recognition will start when you join the room'}
                 </p>
                 <div className="text-xs text-slate-600">
-                  🎯 AI will analyze your responses in real-time • 🎥 Session is being recorded for review
+                  🎯 AI will analyze your responses automatically • 🎥 No buttons needed - just speak naturally
                 </div>
               </div>
             )}

@@ -28,7 +28,7 @@ class FreeOpenRouterBot {
       openRouterApiKey: config.openRouterApiKey || process.env.OPENROUTER_API_KEY,
       openaiApiKey: config.openaiApiKey || process.env.OPENAI_API_KEY,
       model: config.model || 'deepseek/deepseek-r1:free', // DeepSeek R1 free model
-      useLocalTTS: config.useLocalTTS || false
+      useLocalTTS: config.useLocalTTS || true // Default to browser TTS to avoid quota issues
     };
 
     // Audio processing
@@ -41,7 +41,7 @@ class FreeOpenRouterBot {
     this.conversationHistory = [
       {
         role: 'system',
-        content: `You are a professional AI interviewer conducting technical interviews. You are knowledgeable, friendly, and thorough. Ask clear, relevant questions about technical skills, problem-solving abilities, and professional experience. Keep responses concise (1-2 sentences) and maintain a professional but approachable tone. Focus on understanding the candidate's technical background and capabilities.`
+        content: `You are a helpful AI voice assistant. Respond naturally and directly to what the user says. Keep responses concise (1-2 sentences). Be conversational and friendly. If they say "hi", say "hi" back. If they ask a question, answer it directly. Don't act like an interviewer unless specifically asked.`
       }
     ];
 
@@ -162,7 +162,7 @@ class FreeOpenRouterBot {
       const response = await axios.post('https://openrouter.ai/api/v1/chat/completions', {
         model: this.config.model,
         messages: this.conversationHistory,
-        max_tokens: 300, // Increased to get full reasoning
+        max_tokens: 150, // Reduced for faster responses
         temperature: 0.7,
         top_p: 0.9,
         stream: false
@@ -171,8 +171,9 @@ class FreeOpenRouterBot {
           'Authorization': `Bearer ${this.config.openRouterApiKey}`,
           'Content-Type': 'application/json',
           'HTTP-Referer': 'https://github.com/RishiArianaDigital/Zoombot',
-          'X-Title': 'AI Interview Bot'
-        }
+          'X-Title': 'AI Voice Assistant'
+        },
+        timeout: 10000 // 10 second timeout for faster responses
       });
 
       console.log('📥 OpenRouter response:', JSON.stringify(response.data, null, 2));
@@ -185,23 +186,39 @@ class FreeOpenRouterBot {
         const reasoning = response.data.choices[0].message.reasoning || '';
         console.log('📝 Using reasoning field as response (first 200 chars):', reasoning.substring(0, 200));
 
-        // For initial greeting
-        if (reasoning.includes('interview') || reasoning.includes('greeting')) {
-          aiResponse = "Hello! I'm your AI interviewer. Thank you for taking the time to speak with me today. Could you please start by telling me about your background and current role?";
-        }
-        // For regular conversation - try to extract a meaningful response
-        else {
-          // Look for quoted text in reasoning
-          const quotedMatch = reasoning.match(/"([^"]+)"/);
-          if (quotedMatch && quotedMatch[1].length > 10) {
-            aiResponse = quotedMatch[1];
-          } else {
-            // Generate contextual response based on last user input
+        // Extract better responses from reasoning field
+        if (reasoning.length > 0) {
+          // Look for the final response that would be spoken
+          const responsePatterns = [
+            /(?:should say|will say|response is|answer is)[:\s]*["\']([^"']+)["\']?/i,
+            /(?:I would|I'll|I will|I should)[^.]*?[:\s]*["\']([^"']+)["\']?/i,
+            /["\']([^"']*(?:interview|technical|experience|background|tell me|what|how|can you)[^"']*)["\']?/i,
+            /(?:greeting|response|answer)[:\s]*["\']?([^"'\n]{20,})["\']?/i
+          ];
+
+          for (const pattern of responsePatterns) {
+            const match = reasoning.match(pattern);
+            if (match && match[1] && match[1].trim().length > 15) {
+              aiResponse = match[1].trim();
+              break;
+            }
+          }
+
+          // If no good match found, use fallback based on context
+          if (!aiResponse || aiResponse.trim().length < 15) {
             const lastUserMessage = this.conversationHistory[this.conversationHistory.length - 1];
-            if (lastUserMessage && lastUserMessage.content.includes('name')) {
-              aiResponse = "Thank you for the introduction. Could you tell me more about your technical experience and the projects you've worked on?";
+            const userContent = lastUserMessage?.content?.toLowerCase() || '';
+
+            if (!lastUserMessage || userContent.includes('hi') || userContent.includes('hello')) {
+              aiResponse = "Hi there! How can I help you today?";
+            } else if (userContent.includes('name') || userContent.includes('my name')) {
+              aiResponse = "Nice to meet you! What would you like to talk about?";
+            } else if (userContent.includes('how are you')) {
+              aiResponse = "I'm doing well, thank you! How are you doing?";
+            } else if (userContent.includes('what') || userContent.includes('how') || userContent.includes('why')) {
+              aiResponse = "That's a great question! Let me think about that for you.";
             } else {
-              aiResponse = "That's interesting. Could you elaborate on that and share some specific examples?";
+              aiResponse = "I understand. Is there anything specific you'd like to know or talk about?";
             }
           }
         }
@@ -390,12 +407,12 @@ class FreeOpenRouterBot {
 
   async generateGreeting() {
     try {
-      const greeting = await this.processWithOpenRouter("Generate a professional greeting for starting a technical interview. Introduce yourself as an AI interviewer and ask the candidate to begin by sharing their background.");
+      const greeting = await this.processWithOpenRouter("Say a simple friendly greeting like 'Hi there! I'm your AI assistant.'");
       console.log('👋 Initial greeting generated:', greeting);
       return greeting;
     } catch (error) {
       console.error('❌ Greeting generation failed:', error);
-      return "Hello! I'm your AI interviewer. Thank you for taking the time to speak with me today. Could you please start by telling me about your background and experience?";
+      return "Hi there! I'm your AI voice assistant. How can I help you today?";
     }
   }
 
