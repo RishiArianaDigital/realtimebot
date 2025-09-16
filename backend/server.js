@@ -4,6 +4,7 @@ const cors = require('cors');
 const twilio = require('twilio');
 const MadaraBot = require('./ai-bot');
 const TwilioOpenAIBot = require('./twilio-openai-bot');
+const TwilioOpenAIRealtimeBot = require('./twilio-openai-realtime-bot');
 const FreeOpenRouterBot = require('./free-openrouter-bot');
 
 const app = express();
@@ -445,12 +446,17 @@ app.post('/connect-ai-bot', async (req, res) => {
 
       const useFreePipeline = openRouterApiKey !== "YOUR_OPENROUTER_API_KEY";
       const usePremiumPipeline = openaiApiKey !== "YOUR_OPENAI_API_KEY"; // Enable OpenAI GPT-4o pipeline
+      const useRealtimePipeline = openaiApiKey !== "YOUR_OPENAI_API_KEY"; // Use WebSocket Realtime for fastest responses
       const useBasicPipeline = !useFreePipeline && !usePremiumPipeline;
 
       let madaraBot;
       let pipelineType = 'BASIC';
 
-      if (usePremiumPipeline) {
+      if (useRealtimePipeline) {
+        console.log('⚡ Using REALTIME pipeline: GPT-4o WebSocket for ultra-fast responses');
+        madaraBot = new TwilioOpenAIRealtimeBot(botToken, roomName, openaiApiKey);
+        pipelineType = 'REALTIME';
+      } else if (usePremiumPipeline) {
         console.log('🚀 Using PREMIUM pipeline: GPT-4o with concise responses');
         madaraBot = new TwilioOpenAIBot(botToken, roomName, openaiApiKey);
         pipelineType = 'PREMIUM';
