@@ -16,7 +16,7 @@ class TwilioOpenAIBot {
     this.conversationHistory = [
       {
         role: 'system',
-        content: `You are Madara Uchiha, a legendary ninja who is now conducting professional interviews. You maintain the wisdom and intensity of Madara while being professional. Ask insightful interview questions about technical skills, problem-solving abilities, and experience. Keep responses concise (1-2 sentences) and engaging. Be direct but respectful.`
+        content: `You are a friendly professional in a conversation. Keep responses extremely concise - maximum 3-5 words. Be natural, direct, and conversational. Examples: "Hi there!" "Sounds good!" "Tell me more." "Interesting!" "Got it!" Never give long explanations.`
       }
     ];
 
@@ -49,7 +49,7 @@ class TwilioOpenAIBot {
   }
 
   async generateGreeting() {
-    const greeting = await this.processWithGPT("Generate an initial greeting for starting an interview. The interviewer should introduce themselves as Madara Uchiha and ask the candidate to begin with their introduction.");
+    const greeting = await this.processWithGPT("Just say 'Hi there!'");
 
     console.log('🎙️ AI Greeting:', greeting);
     return greeting;
@@ -107,10 +107,10 @@ class TwilioOpenAIBot {
       const completion = await this.openai.chat.completions.create({
         model: 'gpt-4o', // Using GPT-4o (latest model)
         messages: messages,
-        max_tokens: 150,
-        temperature: 0.7,
-        presence_penalty: 0.3,
-        frequency_penalty: 0.3
+        max_tokens: 20, // Very short responses
+        temperature: 0.3, // Lower for more consistent short responses
+        presence_penalty: 0.2,
+        frequency_penalty: 0.2
       });
 
       const aiResponse = completion.choices[0].message.content.trim();
@@ -134,7 +134,7 @@ class TwilioOpenAIBot {
 
     } catch (error) {
       console.error('Error with GPT processing:', error);
-      return "I apologize, but I'm having difficulty processing your response. Could you please repeat that?";
+      return "Sorry, try again.";
     }
   }
 

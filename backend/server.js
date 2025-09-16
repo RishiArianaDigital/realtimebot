@@ -444,15 +444,14 @@ app.post('/connect-ai-bot', async (req, res) => {
       //    - Cost: $0
 
       const useFreePipeline = openRouterApiKey !== "YOUR_OPENROUTER_API_KEY";
-      const usePremiumPipeline = false; // TODO: Enable when GPT-4o Realtime is available
+      const usePremiumPipeline = openaiApiKey !== "YOUR_OPENAI_API_KEY"; // Enable OpenAI GPT-4o pipeline
       const useBasicPipeline = !useFreePipeline && !usePremiumPipeline;
 
       let madaraBot;
       let pipelineType = 'BASIC';
 
       if (usePremiumPipeline) {
-        // TODO: Implement GPT-4o Realtime pipeline
-        console.log('🚀 Using PREMIUM pipeline: GPT-4o Realtime (direct audio in/out)');
+        console.log('🚀 Using PREMIUM pipeline: GPT-4o with concise responses');
         madaraBot = new TwilioOpenAIBot(botToken, roomName, openaiApiKey);
         pipelineType = 'PREMIUM';
       } else if (useFreePipeline) {
