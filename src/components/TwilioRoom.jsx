@@ -68,6 +68,9 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
   // Ref to indicate server signaled no more chunks for current utterance
   const serverFinishedRef = useRef(false);
 
+  // Gate: ignore recognition results for a short time after starting
+  const recognitionReadyAtRef = useRef(0);
+
   // Refs
   const localVideoRef = useRef();
   const remoteVideosRef = useRef(new Map());
@@ -239,27 +242,49 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
         return;
       }
 
+      // Ignore early noise right after starting recognition
+      if (Date.now() < recognitionReadyAtRef.current) {
+        return;
+      }
+
       let finalTranscript = '';
+      let lastConfidence = undefined;
 
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const transcript = event.results[i][0].transcript;
+        const confidence = typeof event.results[i][0].confidence === 'number' ? event.results[i][0].confidence : undefined;
         if (event.results[i].isFinal) {
           finalTranscript += transcript;
+          lastConfidence = confidence;
         }
       }
 
-      if (finalTranscript && finalTranscript.trim().length > 0) {
-        setTranscription(prev => prev + finalTranscript + ' ');
-        console.log('🎤 Final transcript:', finalTranscript);
+      const cleaned = finalTranscript ? finalTranscript.trim() : '';
+      if (cleaned && cleaned.length > 0) {
+        // Basic filters to avoid false positives (short, filler, low confidence)
+        const normalized = cleaned.toLowerCase().replace(/[^a-z\s']/g, '').trim();
+        const words = normalized.split(/\s+/).filter(Boolean);
+        const fillerSet = new Set(['ok','okay','cool','yeah','yup','yep','sure','nice','great','awesome','hmm','uh','um','huh','alright']);
+        const isFillerOnly = words.length === 1 && fillerSet.has(words[0]);
+        const tooShort = words.length < 2 || normalized.length < 8;
+        const lowConfidence = typeof lastConfidence === 'number' && lastConfidence < 0.6;
+
+        if (isFillerOnly || tooShort || lowConfidence) {
+          console.log('🛑 Ignoring short/filler/low-confidence transcript:', { cleaned, lastConfidence });
+          return;
+        }
+
+        setTranscription(prev => prev + cleaned + ' ');
+        console.log('🎤 Final transcript:', cleaned);
 
         // Send the transcript to the voice server for OpenAI processing
         if (voiceServerWs && voiceServerWs.readyState === WebSocket.OPEN && !isBotSpeaking) {
           voiceServerWs.send(JSON.stringify({
             event: 'user_speech_text',
-            text: finalTranscript.trim(),
+            text: cleaned,
             timestamp: Date.now()
           }));
-          console.log('📤 Sent speech text to voice server:', finalTranscript.trim());
+          console.log('📤 Sent speech text to voice server:', cleaned);
         } else {
           console.log('🔇 Voice server not ready or bot speaking, transcript not sent');
         }
@@ -317,6 +342,8 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
     }
 
     try {
+      // Warm-up window to ignore initial noise
+      recognitionReadyAtRef.current = Date.now() + 800;
       recognitionInstance.start();
     } catch (error) {
       console.error('Error starting speech recognition:', error);
@@ -327,6 +354,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
           recognitionInstance.stop();
           setTimeout(() => {
             try {
+              recognitionReadyAtRef.current = Date.now() + 800;
               recognitionInstance.start();
             } catch (e) {
               console.error('Failed to restart speech recognition:', e);
@@ -1230,6 +1258,27 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
     }, 200);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onParticipantsChange, participants, identity, isAudioEnabled, isVideoEnabled, room?.sid]); // Intentionally excluding room and roomState
+
+  // Auto-start/stop speech recognition based on mic mute/unmute
+  useEffect(() => {
+    if (roomState !== 'connected') return;
+
+    if (isAudioEnabled && voiceServerConnected) {
+      console.log('🎤 Auto-starting speech recognition on unmute');
+      try {
+        startListening();
+      } catch (e) {
+        console.log('Could not start speech recognition automatically:', e);
+      }
+    } else if (!isAudioEnabled && isListening) {
+      console.log('🔇 Auto-stopping speech recognition on mute');
+      try {
+        stopListening();
+      } catch (e) {
+        console.log('Could not stop speech recognition:', e);
+      }
+    }
+  }, [isAudioEnabled, roomState, voiceServerConnected]);
 
   // ========================
   // RENDER METHODS

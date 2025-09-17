@@ -35,6 +35,10 @@ TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID")
 TWILIO_API_KEY_SID = os.getenv("TWILIO_API_KEY_SID")
 TWILIO_API_KEY_SECRET = os.getenv("TWILIO_API_KEY_SECRET")
 
+# Optional: control auto-greeting behavior on first unmute
+VOICE_AUTO_INTRO = os.getenv("VOICE_AUTO_INTRO", "false").lower() in ("1", "true", "yes", "on")
+VOICE_INTRO_TEXT = os.getenv("VOICE_INTRO_TEXT", "Hi, I'm an AI assistant. How can I help you today?")
+
 if not OPENAI_API_KEY:
     raise ValueError("OPENAI_API_KEY environment variable is required")
 
@@ -79,6 +83,9 @@ class OpenAIRealtimeClient:
         self.bot_is_speaking = False
         self.pending_requests = []  # Queue for user requests while bot is speaking
 
+        # Track if a response is currently in-flight (created -> done)
+        self.response_in_flight = False
+
         # CRITICAL: Audio chunk sequencing according to OpenAI Realtime API docs
         self.audio_chunks = []  # Buffer to store audio deltas for sequential processing
         self.is_sending_audio = False  # Flag to prevent concurrent audio sending
@@ -118,7 +125,7 @@ class OpenAIRealtimeClient:
             "type": "session.update",
             "session": {
                 "modalities": ["text", "audio"],
-                "instructions": "You are a helpful AI assistant. Keep responses concise and natural. You are in a video meeting acting as ChatGPT Voice - respond naturally to questions and conversation.",
+                "instructions": "You are a helpful AI assistant in a video meeting. Provide direct, concise answers to the user's question only. Do not deviate, do not ask follow-up questions, and do not add generic prompts like 'How can I assist you today?' or 'What else would you like to know?'. End your answer once you've addressed the question.",
                 "voice": "alloy",
                 "input_audio_format": "pcm16",
                 "output_audio_format": "pcm16",
@@ -132,7 +139,7 @@ class OpenAIRealtimeClient:
                     "silence_duration_ms": 500
                 },
                 "tool_choice": "auto",
-                "temperature": 0.8
+                "temperature": 0.6
             }
         }
 
@@ -171,6 +178,7 @@ class OpenAIRealtimeClient:
         elif event_type == "response.created":
             logger.info("OpenAI response started")
             self.bot_is_speaking = True
+            self.response_in_flight = True
             self.session.is_bot_speaking = True
 
             # Notify frontend that bot started speaking
@@ -218,11 +226,18 @@ class OpenAIRealtimeClient:
                 await asyncio.sleep(0.1)
 
             self.bot_is_speaking = False
+            self.response_in_flight = False
             self.session.is_bot_speaking = False
             self.audio_chunks.clear()  # Clear any remaining chunks
             self.is_sending_audio = False
             self.recent_chunk_hashes.clear()
             self.recent_hash_order.clear()
+
+            # Clear any residual input audio buffer to avoid unintended follow-ups
+            try:
+                await self.websocket.send(json.dumps({"type": "input_audio_buffer.clear"}))
+            except Exception:
+                pass
 
             # Notify frontend that bot finished speaking
             if self.session.websocket:
@@ -303,6 +318,11 @@ class OpenAIRealtimeClient:
 
         except Exception as e:
             logger.error(f"Failed to send audio to browser: {e}")
+            # Stop sending further chunks to a closed browser connection
+            self.audio_chunks.clear()
+            self.is_sending_audio = False
+            self.bot_is_speaking = False
+            self.response_in_flight = False
 
     async def _handle_barge_in(self):
         """Handle user interruption (barge-in)"""
@@ -315,9 +335,16 @@ class OpenAIRealtimeClient:
 
             # Clear audio buffers immediately on interruption
             self.bot_is_speaking = False
+            self.response_in_flight = False
             self.session.is_bot_speaking = False
             self.audio_chunks.clear()
             self.is_sending_audio = False
+
+            # Clear input buffer to avoid follow-up detections
+            try:
+                await self.websocket.send(json.dumps({"type": "input_audio_buffer.clear"}))
+            except Exception:
+                pass
 
             logger.info("Sent interrupt signal to OpenAI and cleared audio buffers")
 
@@ -359,6 +386,12 @@ class OpenAIRealtimeClient:
     async def _send_user_message(self, text: str):
         """Send a user message to OpenAI and trigger response"""
         try:
+            # If a response is already in-flight, queue and return
+            if self.response_in_flight or self.bot_is_speaking:
+                self.pending_requests.append(text)
+                logger.info(f"Response in flight, queued user request: {text}")
+                return
+
             text_message = {
                 "type": "conversation.item.create",
                 "item": {
@@ -491,32 +524,33 @@ async def _handle_twilio_media_event(data: dict, session: VoiceSession, openai_c
         enabled = data.get("enabled", False)
         logger.info(f"User audio state changed: {'enabled' if enabled else 'disabled'}")
 
-        # If user unmuted for the first time, trigger an intro response
-        if enabled and not session.is_bot_speaking:
-            # Send a test message to OpenAI to trigger a response (only once per session)
-            if openai_client.is_connected and not hasattr(session, 'intro_sent'):
-                logger.info("Triggering intro OpenAI response...")
-                test_message = {
-                    "type": "conversation.item.create",
-                    "item": {
-                        "type": "message",
-                        "role": "user",
-                        "content": [{"type": "input_text", "text": "Please say hello and briefly introduce yourself as the AI voice assistant."}]
+        # Optional intro greeting on first unmute (disabled by default)
+        if VOICE_AUTO_INTRO and enabled and not session.is_bot_speaking:
+            if openai_client.is_connected and not getattr(session, 'intro_sent', False):
+                try:
+                    logger.info("Triggering intro OpenAI response (VOICE_AUTO_INTRO=true)...")
+                    test_message = {
+                        "type": "conversation.item.create",
+                        "item": {
+                            "type": "message",
+                            "role": "user",
+                            "content": [{"type": "input_text", "text": VOICE_INTRO_TEXT}]
+                        }
                     }
-                }
-                await openai_client.websocket.send(json.dumps(test_message))
+                    await openai_client.websocket.send(json.dumps(test_message))
 
-                # Trigger response generation (ensure audio+text output modalities)
-                response_trigger = {
-                    "type": "response.create",
-                    "response": {
-                        "modalities": ["audio", "text"]
-                    }
-                }
-                await openai_client.websocket.send(json.dumps(response_trigger))
+                    if not openai_client.response_in_flight and not openai_client.bot_is_speaking:
+                        response_trigger = {
+                            "type": "response.create",
+                            "response": {
+                                "modalities": ["audio", "text"]
+                            }
+                        }
+                        await openai_client.websocket.send(json.dumps(response_trigger))
 
-                # Mark intro as sent
-                session.intro_sent = True
+                    session.intro_sent = True
+                except Exception as e:
+                    logger.error(f"Failed to trigger intro: {e}")
 
     # Handle user speech text from browser
     elif event == "user_speech_text":

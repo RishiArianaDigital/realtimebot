@@ -2,7 +2,6 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const twilio = require('twilio');
-const MadaraBot = require('./ai-bot');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -41,7 +40,7 @@ if (accountSid === "YOUR_TWILIO_ACCOUNT_SID" ||
 const AccessToken = twilio.jwt.AccessToken;
 const VideoGrant = AccessToken.VideoGrant;
 
-// Active bots tracking
+// Active bots tracking (feature removed)
 const activeBots = new Map();
 
 /**
@@ -81,34 +80,7 @@ function generateAccessToken(identity, roomName) {
  * Automatically connect Madara bot to a room when a human participant joins
  * @param {string} roomName - Name of the room to connect bot to
  */
-async function connectMadaraBot(roomName) {
-  try {
-    // Check if bot is already connected to this room
-    if (activeBots.has(roomName)) {
-      console.log(`🤖 Madara bot already connected to room: ${roomName}`);
-      return;
-    }
-
-    console.log(`🚀 Auto-connecting Madara bot to room: ${roomName}`);
-
-    // Generate token for the bot
-    const botToken = generateAccessToken('Madara-Uchiha', roomName);
-
-    // Create and connect the bot
-    const madaraBot = new MadaraBot(botToken, roomName);
-    const result = await madaraBot.connect();
-
-    if (result.success) {
-      // Store the bot instance
-      activeBots.set(roomName, madaraBot);
-      console.log(`✅ Madara bot successfully connected to room: ${roomName}`);
-    } else {
-      console.error(`❌ Failed to connect Madara bot to room: ${roomName}`, result.error);
-    }
-  } catch (error) {
-    console.error(`❌ Error auto-connecting Madara bot to room ${roomName}:`, error);
-  }
-}
+// connectMadaraBot removed - browser handles voice via FastAPI directly
 
 /**
  * Health check endpoint
@@ -215,12 +187,7 @@ app.post('/get-token', (req, res) => {
       expiresAt: expiresAt.toISOString()
     });
 
-    // DISABLED: Auto-connect Madara bot to the room
-    // This was causing multiple voice responses because both the Node.js bot
-    // and the browser were connecting to the voice server simultaneously
-    // connectMadaraBot(sanitizedRoomName).catch(error => {
-    //   console.error('Error connecting Madara bot:', error);
-    // });
+    // Bot auto-connect removed; voice handled client-side with FastAPI
 
   } catch (error) {
     console.error('Token generation error:', error);
