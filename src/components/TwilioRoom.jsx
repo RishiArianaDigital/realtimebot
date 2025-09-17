@@ -321,7 +321,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
     } catch (error) {
       console.error('Error processing audio with OpenAI:', error);
     }
-  }, [room, identity, onMessageReceived]);
+  }, [room?.name, identity]);
 
   // ========================
   // AUDIO TRANSCRIPTION
@@ -461,7 +461,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
     } else {
       console.warn('Speech Recognition not supported in this browser');
     }
-  }, [room, roomState, isListening, processAudioWithOpenAI]);
+  }, [room?.sid, roomState, isListening, processAudioWithOpenAI]);
 
   const stopAudioTranscription = () => {
     if (recognitionRef.current) {
@@ -994,7 +994,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
     lastParticipantsKeyRef.current = key;
 
     onParticipantsChange(participantList);
-  }, [onParticipantsChange, participants, identity, isAudioEnabled, isVideoEnabled, isAIBotConnected, room, roomState]);
+  }, [onParticipantsChange, participants, identity, isAudioEnabled, isVideoEnabled, isAIBotConnected, room?.sid, roomState]);
 
   // Auto-start speech recognition when room becomes connected (single guarded start)
   useEffect(() => {
@@ -1002,7 +1002,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
     if (isListening || isStartingRecognitionRef.current || recognitionRef.current) return;
     console.log('🎤 Room connected! Starting speech recognition (guarded)...');
     startAudioTranscription();
-  }, [room, roomState, isListening, startAudioTranscription]);
+  }, [room?.sid, roomState, isListening]); // Remove startAudioTranscription from deps to prevent loop
 
   // ========================
   // MEDIA CONTROLS
@@ -1449,9 +1449,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
     );
   };
 
-  console.log('🎯 RENDER - Current room state:', roomState);
-  console.log('🎯 RENDER - Room object exists:', !!room);
-  console.log('🎯 RENDER - Will show:', (roomState === 'disconnected' && !room) ? 'JOIN FORM' : 'VIDEO GRID');
+  // Removed excessive render logging to prevent console spam
 
   return (
     <div className="w-full h-full">
