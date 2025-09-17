@@ -39,12 +39,12 @@ const ChatBox = ({ messages, onSendMessage }) => {
 
   const getSenderColor = (sender) => {
     switch (sender) {
-      case 'AI Interviewer Bot':
-        return 'text-purple-600';
       case 'HR Manager':
         return 'text-blue-600';
       case 'You':
         return 'text-primary-600';
+      case 'System':
+        return 'text-green-600';
       default:
         return 'text-gray-600';
     }

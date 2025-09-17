@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { connect, createLocalVideoTrack, createLocalAudioTrack } from 'twilio-video';
 import {
   Video,
@@ -13,20 +13,13 @@ import {
   MonitorOff
 } from 'lucide-react';
 
-const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageReceived }) => {
+const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
   // Connection state
   const [roomState, setRoomState] = useState('disconnected'); // disconnected, connecting, connected
   const [room, setRoom] = useState(null);
   const [participants, setParticipants] = useState(() => new Map());
   const [dominantSpeaker, setDominantSpeaker] = useState(null);
-  const [audioTranscription, setAudioTranscription] = useState('');
-  const [isListening, setIsListening] = useState(false);
-  const recognitionRef = useRef(null);
   const [error, setError] = useState(null);
-  const shouldListenRef = useRef(false);
-  const isStartingRecognitionRef = useRef(false);
-  const lastRecognitionStartAtRef = useRef(0);
-  const lastRecognitionEndAtRef = useRef(0);
 
   // Local participant state
   const [isVideoEnabled, setIsVideoEnabled] = useState(true);
@@ -37,45 +30,35 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
   const [localVideoTrack, setLocalVideoTrack] = useState(null);
   const [localAudioTrack, setLocalAudioTrack] = useState(null);
   const [screenTrack, setScreenTrack] = useState(null);
-  const [isAIBotConnected, setIsAIBotConnected] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
 
   // Form state for joining
   const [identity, setIdentity] = useState('');
   const [roomName, setRoomName] = useState('');
 
+  // Speech recognition state
+  const [isListening, setIsListening] = useState(false);
+  const [transcription, setTranscription] = useState('');
+  const [recognition, setRecognition] = useState(null);
+
+  // Bot status
+  const [botConnected, setBotConnected] = useState(false);
+
+  // Voice AI integration
+  const [voiceServerConnected, setVoiceServerConnected] = useState(false);
+  const [voiceServerWs, setVoiceServerWs] = useState(null);
+  const [isBotSpeaking, setIsBotSpeaking] = useState(false);
+  const [voiceConfig, setVoiceConfig] = useState(null); // eslint-disable-line no-unused-vars
+
+  // Audio playback
+  const [audioContext, setAudioContext] = useState(null);
+  const [audioBufferQueue, setAudioBufferQueue] = useState([]); // eslint-disable-line no-unused-vars
+  const [isPlayingAudio, setIsPlayingAudio] = useState(false);
+
   // Refs
   const localVideoRef = useRef();
   const remoteVideosRef = useRef(new Map());
 
-  // ========================
-  // AI BOT PLACEHOLDER HANDLERS (for local grid)
-  // ========================
-
-  const addBotPlaceholderParticipant = useCallback(() => {
-    setParticipants(prev => {
-      if (prev.has('AI-BOT-MADARA')) return prev;
-      const newMap = new Map(prev);
-      newMap.set('AI-BOT-MADARA', {
-        identity: 'Madara Uchiha',
-        sid: 'AI-BOT-MADARA',
-        isAIBot: true,
-        state: 'connected',
-        audioTracks: new Map(),
-        videoTracks: new Map()
-      });
-      return newMap;
-    });
-  }, []);
-
-  const removeBotPlaceholderParticipant = useCallback(() => {
-    setParticipants(prev => {
-      if (!prev.has('AI-BOT-MADARA')) return prev;
-      const newMap = new Map(prev);
-      newMap.delete('AI-BOT-MADARA');
-      return newMap;
-    });
-  }, []);
 
   // ========================
   // MEDIA TRACK MANAGEMENT
@@ -175,20 +158,6 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
       detachTrack(track, participant.sid);
     });
 
-    // TODO: AI INTEGRATION POINT
-    // ========================
-    // When a participant joins, this is where you can:
-    // 1. Detect if it's the AI bot joining
-    // 2. Initialize AI audio processing for human participants
-    // 3. Begin real-time conversation analysis
-    // 4. Set up OpenAI speech-to-text for the participant's audio
-    //
-    // Example:
-    // if (participant.identity === 'AI-Interview-Bot') {
-    //   initializeAIBot(participant);
-    // } else {
-    //   setupAudioAnalysis(participant);
-    // }
   };
 
   // Remove participant from state
@@ -210,13 +179,164 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
       remoteVideosRef.current.delete(participant.sid);
     }
 
-    // TODO: AI INTEGRATION POINT
-    // ========================
-    // When a participant leaves:
-    // 1. Clean up AI processing resources
-    // 2. Save conversation analysis
-    // 3. Update interview context
   };
+
+  // Add Madara bot as a placeholder participant
+  const addMadaraBotParticipant = () => {
+    const botParticipant = {
+      sid: 'madara-bot-sid',
+      identity: 'Madara-Uchiha',
+      audioTracks: new Map(),
+      videoTracks: new Map(),
+      isBot: true
+    };
+
+    console.log(`🤖 Adding Madara bot as placeholder participant`);
+
+    setParticipants(prevParticipants => {
+      const newParticipants = new Map(prevParticipants);
+      newParticipants.set(botParticipant.sid, botParticipant);
+      return newParticipants;
+    });
+  };
+
+  // Initialize speech recognition
+  const initializeSpeechRecognition = () => {
+    if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
+      console.warn('Speech recognition not supported in this browser');
+      return null;
+    }
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const recognitionInstance = new SpeechRecognition();
+
+    recognitionInstance.continuous = true;
+    recognitionInstance.interimResults = true;
+    recognitionInstance.lang = 'en-US';
+
+    recognitionInstance.onstart = () => {
+      console.log('🎤 Speech recognition started');
+      setIsListening(true);
+    };
+
+    recognitionInstance.onresult = (event) => {
+      // Don't process results if bot is speaking
+      if (isBotSpeaking || isPlayingAudio) {
+        console.log('🤐 Ignoring speech recognition while bot is speaking');
+        return;
+      }
+
+      let finalTranscript = '';
+
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const transcript = event.results[i][0].transcript;
+        if (event.results[i].isFinal) {
+          finalTranscript += transcript;
+        }
+      }
+
+      if (finalTranscript && finalTranscript.trim().length > 0) {
+        setTranscription(prev => prev + finalTranscript + ' ');
+        console.log('🎤 Final transcript:', finalTranscript);
+
+        // Send the transcript to the voice server for OpenAI processing
+        if (voiceServerWs && voiceServerWs.readyState === WebSocket.OPEN && !isBotSpeaking) {
+          voiceServerWs.send(JSON.stringify({
+            event: 'user_speech_text',
+            text: finalTranscript.trim(),
+            timestamp: Date.now()
+          }));
+          console.log('📤 Sent speech text to voice server:', finalTranscript.trim());
+        } else {
+          console.log('🔇 Voice server not ready or bot speaking, transcript not sent');
+        }
+      }
+    };
+
+    recognitionInstance.onerror = (event) => {
+      console.error('Speech recognition error:', event.error);
+      // Only update listening state, don't trigger other side effects
+      setIsListening(false);
+
+      // Don't show alerts for common errors to avoid room disconnection
+      if (event.error !== 'no-speech' && event.error !== 'aborted') {
+        console.warn('Speech recognition failed:', event.error);
+      }
+    };
+
+    recognitionInstance.onend = () => {
+      console.log('🎤 Speech recognition ended');
+      setIsListening(false);
+    };
+
+    return recognitionInstance;
+  };
+
+  // Start speech recognition
+  const startListening = () => {
+    // Don't start if room is not connected to avoid interference
+    if (roomState !== 'connected') {
+      console.warn('Cannot start speech recognition: room not connected');
+      return;
+    }
+
+    // Don't start if bot is currently speaking
+    if (isBotSpeaking || isPlayingAudio) {
+      console.warn('Cannot start speech recognition: bot is currently speaking');
+      return;
+    }
+
+    // Don't start if already listening
+    if (isListening) {
+      console.warn('Speech recognition already active');
+      return;
+    }
+
+    let recognitionInstance = recognition;
+
+    if (!recognitionInstance) {
+      recognitionInstance = initializeSpeechRecognition();
+      if (!recognitionInstance) {
+        alert('Speech recognition is not supported in this browser. Please use Chrome or Edge.');
+        return;
+      }
+      setRecognition(recognitionInstance);
+    }
+
+    try {
+      recognitionInstance.start();
+    } catch (error) {
+      console.error('Error starting speech recognition:', error);
+      // Only show specific error messages
+      if (error.name === 'InvalidStateError') {
+        console.log('Speech recognition already running, stopping and restarting...');
+        try {
+          recognitionInstance.stop();
+          setTimeout(() => {
+            try {
+              recognitionInstance.start();
+            } catch (e) {
+              console.error('Failed to restart speech recognition:', e);
+            }
+          }, 100);
+        } catch (e) {
+          console.error('Failed to stop and restart speech recognition:', e);
+        }
+      }
+    }
+  };
+
+  // Stop speech recognition
+  const stopListening = () => {
+    if (recognition) {
+      try {
+        recognition.stop();
+      } catch (error) {
+        console.error('Error stopping speech recognition:', error);
+      }
+    }
+  };
+
 
   // Attach track to DOM
   const attachTrack = (track, participantSid) => {
@@ -237,18 +357,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
       } else if (track.kind === 'audio') {
         track.attach();
 
-        // TODO: AI INTEGRATION POINT - AUDIO PROCESSING
-        // ========================
-        // This is where you can inject AI audio processing:
-        // 1. Get audio stream from track
-        // 2. Send to OpenAI Whisper for speech-to-text
-        // 3. Process conversation in real-time
-        // 4. Generate AI responses
-        //
-        // Example:
-        // const mediaStream = track.mediaStreamTrack;
-        // processAudioWithAI(mediaStream, participantSid);
-        console.log('🎤 Audio track attached - ready for AI processing');
+        console.log('🎤 Audio track attached');
       }
     } catch (error) {
       console.error('Error attaching track:', error);
@@ -272,490 +381,333 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
     }
   };
 
+
+
   // ========================
-  // OPENAI AUDIO PROCESSING
+  // WEB AUDIO API FUNCTIONS
   // ========================
 
-  const processAudioWithOpenAI = useCallback(async (transcriptionText) => {
-    try {
-      console.log('🤖 Sending audio to OpenAI for processing:', transcriptionText);
-
-      const response = await fetch('http://localhost:3001/process-audio', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          roomName: room?.name,
-          transcription: transcriptionText,
-          participantName: identity
-        }),
-      });
-
-      const data = await response.json();
-
-      if (data.success && data.aiResponse) {
-        console.log('🎙️ AI Response received:', data.aiResponse.text);
-
-        // AI messages removed from chat - keeping chat empty for now
-        // if (onMessageReceived) {
-        //   onMessageReceived({
-        //     id: Date.now(),
-        //     sender: "AI Assistant",
-        //     message: data.aiResponse.text,
-        //     timestamp: new Date(),
-        //   });
-        // }
-
-        // Play AI audio response
-        if (data.aiResponse.audio) {
-          console.log('🎵 Received AI audio response, triggering playback...');
-          playAIAudioResponse(data.aiResponse.audio, data.aiResponse.text);
-        } else {
-          console.log('⚠️ No audio data received from AI response');
-          // Fallback: try browser TTS so the user hears something
-          await playBrowserTTS(data.aiResponse.text);
+  // Initialize Web Audio API
+  const initializeAudioContext = () => {
+    if (!audioContext) {
+      try {
+        // Handle both AudioContext and webkitAudioContext for broader browser support
+        const AudioContextClass = window.AudioContext || window['webkitAudioContext'];
+        if (!AudioContextClass) {
+          throw new Error('Web Audio API not supported in this browser');
         }
+        const context = new AudioContextClass();
+        setAudioContext(context);
+        console.log('🔊 Web Audio API initialized');
+        return context;
+      } catch (error) {
+        console.error('Failed to initialize Web Audio API:', error);
+        return null;
       }
-
-    } catch (error) {
-      console.error('Error processing audio with OpenAI:', error);
     }
-  }, [room?.name, identity]);
-
-  // ========================
-  // AUDIO TRANSCRIPTION
-  // ========================
-
-  const startAudioTranscription = useCallback(() => {
-    console.log('🎤 startAudioTranscription called - Room:', !!room, 'State:', roomState, 'IsListening:', isListening);
-
-    // Only allow transcription when connected to a room
-    if (!room || roomState !== 'connected') {
-      console.log('❌ Transcription blocked: not connected to a room. Room:', !!room, 'State:', roomState);
-      return;
-    }
-
-    // Don't start if already listening
-    if (isListening) {
-      console.log('⚠️ Already listening, skipping start');
-      return;
-    }
-
-    // Guard against double-starts in quick succession
-    if (isStartingRecognitionRef.current || recognitionRef.current) {
-      console.log('⚠️ Recognition is starting or already active, skipping');
-      return;
-    }
-
-    if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
-      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-      const recognition = new SpeechRecognition();
-
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.lang = 'en-US';
-      recognition.maxAlternatives = 1;
-      // Remove serviceURI as it's deprecated and can cause issues
-      // recognition.serviceURI = 'wss://www.google.com/speech-api/v2/recognize';
-
-      recognition.onstart = () => {
-        setIsListening(true);
-        isStartingRecognitionRef.current = false;
-        lastRecognitionStartAtRef.current = Date.now();
-        console.log('🎤 Audio transcription started');
-      };
-
-      recognition.onresult = (event) => {
-        let finalTranscript = '';
-        let interimTranscript = '';
-
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const transcript = event.results[i][0].transcript;
-          if (event.results[i].isFinal) {
-            finalTranscript += transcript + ' ';
-          } else {
-            interimTranscript += transcript;
-          }
-        }
-
-        if (finalTranscript) {
-          // Remove trailing interim line before appending the finalized text to avoid duplicates
-          setAudioTranscription(prev => {
-            const lines = prev.split('\n');
-            if (lines.length && lines[lines.length - 1].startsWith('...')) {
-              lines.pop();
-            }
-            const base = lines.join('\n');
-            const separator = base ? (base.endsWith('\n') ? '' : '\n') : '';
-            return base + separator + finalTranscript.trim() + ' ';
-          });
-          console.log('🗣️ You said:', finalTranscript);
-
-          // Send to OpenAI for processing if we're in a room (non-blocking)
-          if (room && finalTranscript.trim().length > 2) {
-            console.log('✅ Sending to AI - Room exists:', !!room, 'Text length:', finalTranscript.trim().length);
-            // Process in background without blocking transcription
-            setTimeout(() => processAudioWithOpenAI(finalTranscript.trim()), 10);
-          } else {
-            console.log('❌ Not sending to AI - Room:', !!room, 'Text length:', finalTranscript.trim().length);
-          }
-        }
-
-        // Show interim results for faster feedback (single rolling line)
-        if (interimTranscript && !finalTranscript) {
-          setAudioTranscription(prev => {
-            const lines = prev.split('\n');
-            const lastLine = lines[lines.length - 1] || '';
-            if (lastLine.startsWith('...')) {
-              lines[lines.length - 1] = '...' + interimTranscript;
-            } else {
-              lines.push('...' + interimTranscript);
-            }
-            return lines.join('\n');
-          });
-        }
-      };
-
-      recognition.onerror = (event) => {
-        console.error('Speech recognition error:', event.error);
-        setIsListening(false);
-        isStartingRecognitionRef.current = false;
-
-        // Do not auto-restart on network errors
-        if (event.error === 'network') {
-          recognitionRef.current = null;
-          shouldListenRef.current = false;
-          return;
-        }
-
-        // For certain errors, don't auto-restart
-        if (['not-allowed', 'service-not-allowed', 'bad-grammar', 'language-not-supported'].includes(event.error)) {
-          recognitionRef.current = null;
-          shouldListenRef.current = false;
-          return;
-        }
-      };
-
-      recognition.onend = () => {
-        setIsListening(false);
-        recognitionRef.current = null;
-        lastRecognitionEndAtRef.current = Date.now();
-        console.log('🔇 Audio transcription ended');
-
-        // Auto-restart only if user explicitly requested and still connected
-        setTimeout(() => {
-          // Cooldown to avoid flapping
-          const timeSinceEnd = Date.now() - lastRecognitionEndAtRef.current;
-          if (shouldListenRef.current && room && roomState === 'connected' && timeSinceEnd > 1500) {
-            console.log('🔄 Auto-restarting speech recognition after end');
-            startAudioTranscription();
-          }
-        }, 700);
-      };
-
-      recognitionRef.current = recognition;
-      isStartingRecognitionRef.current = true;
-      recognition.start();
-      shouldListenRef.current = true;
-    } else {
-      console.warn('Speech Recognition not supported in this browser');
-    }
-  }, [room?.sid, roomState, isListening, processAudioWithOpenAI]);
-
-  const stopAudioTranscription = () => {
-    if (recognitionRef.current) {
-      recognitionRef.current.stop();
-      setIsListening(false);
-    }
-    shouldListenRef.current = false;
-    isStartingRecognitionRef.current = false;
-    recognitionRef.current = null;
+    return audioContext;
   };
 
-  const playAIAudioResponse = async (audioData, textFallback) => {
+  // Convert base64 PCM16 to AudioBuffer
+  const base64ToAudioBuffer = async (base64Data, context) => {
     try {
-      console.log('🔊 Playing AI audio response...');
-
-      // Decode base64 data
-      const binaryString = window.atob(audioData.data);
-
-      // Check if this is browser TTS instruction
-      try {
-        const browserTTSData = JSON.parse(binaryString);
-        console.log('📦 Parsed audio data:', browserTTSData);
-        if (browserTTSData.type === 'BROWSER_TTS') {
-          console.log('🎵 Detected browser TTS instruction, triggering playback...');
-          await playBrowserTTS(browserTTSData.text, browserTTSData.voice);
-          return;
-        }
-      } catch (e) {
-        console.log('📦 Not JSON data, treating as regular audio');
-      }
-
-      // Regular audio handling
+      // Decode base64 to ArrayBuffer
+      const binaryString = atob(base64Data);
       const bytes = new Uint8Array(binaryString.length);
       for (let i = 0; i < binaryString.length; i++) {
         bytes[i] = binaryString.charCodeAt(i);
       }
-      const audioBlob = new Blob([bytes], { type: 'audio/mpeg' });
 
-      // Create audio URL and play
-      const audioUrl = URL.createObjectURL(audioBlob);
-      const audio = new Audio(audioUrl);
+      // Convert to 16-bit PCM samples
+      const pcm16Array = new Int16Array(bytes.buffer);
 
-      // Pause recognition while audio plays to prevent echo/feedback loops from TTS
-      const wasListening = isListening;
-      if (wasListening) {
-        try { recognitionRef.current?.stop(); } catch (_) {}
-        shouldListenRef.current = true; // indicate we want to resume after
+      // Convert to Float32 for Web Audio API
+      const floatArray = new Float32Array(pcm16Array.length);
+      for (let i = 0; i < pcm16Array.length; i++) {
+        floatArray[i] = pcm16Array[i] / 32768.0; // Convert to -1.0 to 1.0 range
       }
 
-      audio.play().then(() => {
-        console.log('✅ AI audio response playing');
-      }).catch(async error => {
-        console.error('Error playing AI audio:', error);
-        // If playback blocked or failed, fallback to browser TTS if text available
-        if (audioData.text || textFallback) {
-          console.log('🛟 Falling back to browser TTS for AI response');
-          await playBrowserTTS(audioData.text || textFallback);
-        }
-      });
+      // Create AudioBuffer
+      const audioBuffer = context.createBuffer(1, floatArray.length, 24000); // 24kHz mono
+      audioBuffer.copyToChannel(floatArray, 0);
 
-      // Clean up URL after playing
-      audio.onended = () => {
-        URL.revokeObjectURL(audioUrl);
-        // Attempt to resume recognition after audio completes
-        setTimeout(() => {
-          if (shouldListenRef.current && room && roomState === 'connected' && !isListening) {
-            startAudioTranscription();
-          }
-        }, 500);
-      };
-
+      return audioBuffer;
     } catch (error) {
-      console.error('Error playing AI audio response:', error);
+      console.error('Failed to convert base64 to AudioBuffer:', error);
+      return null;
     }
   };
 
-  const playBrowserTTS = async (text, voice) => {
+  // Play audio buffer
+  const playAudioBuffer = (audioBuffer, context) => {
     try {
-      console.log('🎵 Starting browser TTS with text:', text.substring(0, 100) + '...');
+      const source = context.createBufferSource();
+      source.buffer = audioBuffer;
 
-      if (!window.speechSynthesis) {
-        console.error('❌ Speech synthesis not supported in this browser');
-        alert('Text-to-speech is not supported in your browser. Please use Chrome, Safari, or Edge.');
-        return;
-      }
+      // Create a gain node for volume control
+      const gainNode = context.createGain();
+      gainNode.gain.setValueAtTime(0.8, context.currentTime); // Slightly reduce volume to prevent distortion
 
-      // Cancel any existing speech
-      window.speechSynthesis.cancel();
+      source.connect(gainNode);
+      gainNode.connect(context.destination);
 
-      // Clean text for TTS (remove markdown, stage directions, and dramatic formatting)
-      const cleanText = text
-        .replace(/\*\*(.+?)\*\*/g, '$1') // Remove bold markdown
-        .replace(/\*(.+?)\*/g, '$1')     // Remove italic markdown
-        .replace(/\(.*?\)/g, '')         // Remove parenthetical directions
-        .replace(/\[.*?\]/g, '')         // Remove square bracket directions
-        .replace(/_{2,}/g, '')           // Remove underscores
-        .replace(/—/g, '-')              // Replace em dashes
-        .replace(/\n+/g, ' ')            // Replace newlines with spaces
-        .replace(/\s+/g, ' ')            // Normalize multiple spaces
-        .trim();
-
-      console.log('🧹 Cleaned text for TTS:', cleanText);
-
-      if (!cleanText) {
-        console.error('❌ No text to speak after cleaning');
-        return;
-      }
-
-      const utterance = new SpeechSynthesisUtterance(cleanText);
-
-      // Pause recognition while speaking to avoid echo and flapping
-      const wasListening = isListening;
-      if (wasListening) {
-        try { recognitionRef.current?.stop(); } catch (_) {}
-        shouldListenRef.current = true;
-      }
-
-      // Wait for voices to load (important for some browsers)
-      const loadVoices = () => {
-        return new Promise((resolve) => {
-          const voices = window.speechSynthesis.getVoices();
-          if (voices.length > 0) {
-            resolve(voices);
+      source.onended = () => {
+        console.log('🔊 Audio chunk finished playing');
+        // Play next chunk if available
+        setAudioBufferQueue(prevQueue => {
+          const newQueue = [...prevQueue];
+          newQueue.shift(); // Remove the played chunk
+          if (newQueue.length > 0 && context) {
+            // Reduce delay between chunks for smoother playback
+            setTimeout(() => playAudioBuffer(newQueue[0], context), 25);
           } else {
-            window.speechSynthesis.onvoiceschanged = () => {
-              resolve(window.speechSynthesis.getVoices());
-            };
+            setIsPlayingAudio(false);
+            // Don't immediately set bot speaking to false, wait for server confirmation
+            console.log('🔊 Audio queue finished, waiting for server confirmation');
           }
+          return newQueue;
         });
       };
 
-      const voices = await loadVoices();
-      console.log('🎤 Available voices:', voices.map(v => v.name));
-
-      // Find best voice for professional interviewer
-      const professionalVoice = voices.find(v =>
-        v.name.toLowerCase().includes('samantha') ||
-        v.name.toLowerCase().includes('alex') ||
-        v.name.toLowerCase().includes('daniel') ||
-        v.name.toLowerCase().includes('karen') ||
-        v.name.toLowerCase().includes('victoria') ||
-        v.name.toLowerCase().includes('fiona') ||
-        (v.lang.startsWith('en') && v.name.toLowerCase().includes('male'))
-      );
-
-      if (professionalVoice) {
-        utterance.voice = professionalVoice;
-        console.log('🎭 Using professional voice:', professionalVoice.name);
-      } else {
-        // Fallback to any English voice
-        const englishVoice = voices.find(v => v.lang.startsWith('en'));
-        if (englishVoice) {
-          utterance.voice = englishVoice;
-          console.log('🎭 Using English voice:', englishVoice.name);
-        } else {
-          console.log('🎭 Using default voice');
-        }
-      }
-
-      utterance.pitch = 1.0;  // Normal pitch for professional tone
-      utterance.rate = 0.95;  // Slightly slower for clarity
-      utterance.volume = 1.0;
-
-      utterance.onstart = () => {
-        console.log('✅ Browser TTS started speaking');
-      };
-
-      utterance.onend = () => {
-        console.log('✅ Browser TTS completed speaking');
-        // Try to resume recognition shortly after TTS completes
-        setTimeout(() => {
-          if (shouldListenRef.current && room && roomState === 'connected' && !isListening) {
-            startAudioTranscription();
-          }
-        }, 500);
-      };
-
-      utterance.onerror = (error) => {
-        console.error('❌ Browser TTS error:', error);
-      };
-
-      // Force speech synthesis to start
-      setTimeout(() => {
-        console.log('🗣️ Attempting to speak...');
-
-        // Check if speech synthesis is ready
-        if (window.speechSynthesis.speaking) {
-          console.log('⚠️ Speech synthesis already speaking, canceling first');
-          window.speechSynthesis.cancel();
-          setTimeout(() => {
-            window.speechSynthesis.speak(utterance);
-          }, 100);
-        } else {
-          window.speechSynthesis.speak(utterance);
-        }
-
-        // Double-check after a moment
-        setTimeout(() => {
-          if (!window.speechSynthesis.speaking) {
-            console.error('❌ Speech synthesis failed to start - may need user interaction');
-            console.log('💡 Try clicking the "Test TTS" button first to enable audio');
-          }
-        }, 500);
-      }, 100);
-
+      source.start();
+      console.log('🔊 Playing audio chunk');
     } catch (error) {
-      console.error('❌ Error with browser TTS:', error);
+      console.error('Failed to play audio buffer:', error);
+      // On error, clean up the audio state
+      setIsPlayingAudio(false);
+      setIsBotSpeaking(false);
+      setAudioBufferQueue([]);
     }
   };
 
-  // ========================
-  // AI BOT AUTO-JOIN
-  // ========================
-
-  const connectMadaraBot = async (roomName) => {
+  // Process incoming audio data
+  const handleBotAudioData = async (audioData) => {
     try {
-      console.log('🤖 Connecting Madara Uchiha AI Bot to room:', roomName);
+      let context = audioContext;
+      if (!context) {
+        context = initializeAudioContext();
+        if (!context) return;
+      }
 
-      // Add placeholder immediately for better UX
-      addBotPlaceholderParticipant();
-      setIsAIBotConnected(true);
+      // Resume context if suspended (required for user interaction)
+      if (context.state === 'suspended') {
+        await context.resume();
+      }
 
-      const response = await fetch('http://localhost:3001/connect-ai-bot', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          roomName: roomName
-        }),
-      });
+      // Stop speech recognition when bot starts speaking to prevent interference
+      if (isListening && recognition) {
+        try {
+          recognition.stop();
+          console.log('🤐 Stopped speech recognition while bot is speaking');
+        } catch (e) {
+          console.log('Speech recognition already stopped');
+        }
+      }
 
-      const data = await response.json();
+      const audioBuffer = await base64ToAudioBuffer(audioData, context);
+      if (audioBuffer) {
+        setAudioBufferQueue(prevQueue => {
+          const newQueue = [...prevQueue, audioBuffer];
 
-      if (data.success) {
-        setIsAIBotConnected(true);
-        addBotPlaceholderParticipant();
-        console.log('✅ Madara Uchiha AI Bot connected successfully');
-        console.log('🤖 Bot capabilities:', data.capabilities);
-        console.log('🎯 Bot status:', data.botStatus);
-        
-        // System messages removed from chat - keeping chat empty for now
-        // if (onMessageReceived) {
-        //   onMessageReceived({
-        //     id: Date.now(),
-        //     sender: "System",
-        //     message: `🤖 ${data.botIdentity} AI Assistant has joined the room.`,
-        //     timestamp: new Date(),
-        //   });
-        // }
+          // Start playing if not already playing
+          if (!isPlayingAudio && newQueue.length === 1) {
+            setIsPlayingAudio(true);
+            setIsBotSpeaking(true);
+            // Reduce delay to improve responsiveness
+            setTimeout(() => playAudioBuffer(newQueue[0], context), 50);
+          }
 
-        // Start polling for bot status and messages
-        startBotStatusPolling(roomName);
-      } else {
-        console.error('Failed to connect AI bot:', data.error);
-        setError(`AI Bot connection failed: ${data.error}`);
-        setIsAIBotConnected(false);
-        removeBotPlaceholderParticipant();
+          return newQueue;
+        });
       }
     } catch (error) {
-      console.error('Error connecting Madara bot:', error);
-      setError(`Failed to connect AI bot: ${error.message}`);
-      setIsAIBotConnected(false);
-      removeBotPlaceholderParticipant();
+      console.error('Failed to handle bot audio data:', error);
     }
   };
 
-  // Poll for AI bot status and conversation updates
-  const startBotStatusPolling = (roomName) => {
-    const pollInterval = setInterval(async () => {
-      try {
-        const response = await fetch(`http://localhost:3001/ai-bot-status/${roomName}`);
-        const data = await response.json();
-        
-        if (data.success && data.isConnected) {
-          setIsAIBotConnected(true);
-          addBotPlaceholderParticipant();
-          // Check for new AI messages
-          const analysis = data.analysis;
-          
-          // Suppress AI chat messages in the chat panel per request
-        } else if (!data.isConnected) {
-          // Bot disconnected, stop polling
-          clearInterval(pollInterval);
-          setIsAIBotConnected(false);
-          removeBotPlaceholderParticipant();
-        }
-      } catch (error) {
-        console.error('Error polling bot status:', error);
-      }
-    }, 3000); // Poll every 3 seconds for faster updates
+  // ========================
+  // VOICE AI INTEGRATION
+  // ========================
 
-    // Store interval to clear it later
-    window.botPollingInterval = pollInterval;
+  // Get voice server configuration
+  const getVoiceConfig = async () => {
+    try {
+      const response = await fetch('http://localhost:3001/voice-config');
+      if (response.ok) {
+        const config = await response.json();
+        setVoiceConfig(config);
+        return config;
+      }
+    } catch (error) {
+      console.error('Failed to get voice config:', error);
+    }
+    return null;
+  };
+
+  // Connect to voice server
+  const connectToVoiceServer = async (roomName, userIdentity) => {
+    try {
+      const config = await getVoiceConfig();
+      if (!config) {
+        console.warn('Voice server not available');
+        return;
+      }
+
+      const wsUrl = `${config.websocketUrl}/media-stream/${roomName}/${userIdentity}`;
+      console.log('🔗 Connecting to voice server:', wsUrl);
+
+      const ws = new WebSocket(wsUrl);
+
+      ws.onopen = () => {
+        console.log('✅ Connected to voice server');
+        setVoiceServerConnected(true);
+        setVoiceServerWs(ws);
+
+        // Send initial connection message
+        ws.send(JSON.stringify({
+          event: 'connected',
+          streamSid: `user_${roomName}_${userIdentity}`,
+          roomName: roomName,
+          userIdentity: userIdentity
+        }));
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          handleVoiceServerMessage(data);
+        } catch (error) {
+          console.error('Failed to parse voice server message:', error);
+        }
+      };
+
+      ws.onclose = (event) => {
+        console.log('🔌 Disconnected from voice server', event.code, event.reason);
+        setVoiceServerConnected(false);
+        setVoiceServerWs(null);
+        setIsBotSpeaking(false);
+        setIsPlayingAudio(false);
+        setAudioBufferQueue([]);
+
+        // Auto-reconnect if the disconnection was unexpected and room is still connected
+        if (event.code !== 1000 && roomState === 'connected' && room) { // 1000 = normal closure
+          console.log('🔄 Unexpected disconnection, attempting to reconnect in 2 seconds...');
+          setTimeout(() => {
+            if (room && roomState === 'connected') {
+              connectToVoiceServer(room.name, identity);
+            }
+          }, 2000);
+        }
+      };
+
+      ws.onerror = (error) => {
+        console.error('Voice server WebSocket error:', error);
+        setVoiceServerConnected(false);
+      };
+
+    } catch (error) {
+      console.error('Failed to connect to voice server:', error);
+    }
+  };
+
+  // Handle messages from voice server
+  const handleVoiceServerMessage = (data) => {
+    switch (data.event) {
+      case 'bot_audio':
+        console.log('🔊 Received bot audio data');
+        handleBotAudioData(data.audio_data);
+        break;
+
+      case 'bot_speaking_started':
+        console.log('🤖 Bot started speaking');
+        // Stop speech recognition to prevent interference
+        if (isListening && recognition) {
+          try {
+            recognition.stop();
+            console.log('🤐 Stopped speech recognition - bot started speaking');
+          } catch (e) {
+            console.log('Speech recognition already stopped');
+          }
+        }
+        // Clear any remaining audio queue and reset audio state
+        setAudioBufferQueue([]);
+        setIsPlayingAudio(false);
+        setIsBotSpeaking(true);
+        break;
+
+      case 'bot_speaking_stopped':
+        console.log('✅ Bot finished speaking');
+        // Clean up all audio state
+        setIsBotSpeaking(false);
+        setIsPlayingAudio(false);
+        setAudioBufferQueue([]);
+
+        // Re-enable speech recognition after a short delay
+        setTimeout(() => {
+          if (roomState === 'connected' && !isListening && voiceServerConnected) {
+            console.log('🎤 Re-enabling speech recognition after bot finished speaking');
+            try {
+              startListening();
+            } catch (e) {
+              console.log('Could not restart speech recognition:', e);
+            }
+          }
+        }, 500); // Wait 500ms before restarting to ensure audio is fully stopped
+        break;
+
+      case 'user_speech_detected':
+        console.log('🎤 User speech detected');
+        // Could be used to update UI or trigger barge-in
+        break;
+
+      case 'openai_connected':
+        console.log('🔗 OpenAI Realtime API connected');
+        break;
+
+      case 'error':
+        console.error('Voice server error:', data.error);
+        // If there's a critical error, try to reconnect after a delay
+        if (data.error && data.error.includes('connection') && voiceServerWs) {
+          console.log('🔄 Attempting to reconnect to voice server...');
+          setTimeout(() => {
+            if (room && roomState === 'connected') {
+              connectToVoiceServer(room.name, identity);
+            }
+          }, 3000);
+        }
+        break;
+
+      default:
+        console.log('📨 Voice server message:', data.event);
+    }
+  };
+
+  // Send audio data to voice server when user unmutes
+  const handleUserAudioChange = (audioTrack, isEnabled) => {
+    if (voiceServerWs && voiceServerWs.readyState === WebSocket.OPEN) {
+      // Notify voice server about user audio state
+      voiceServerWs.send(JSON.stringify({
+        event: 'user_audio_state',
+        enabled: isEnabled,
+        timestamp: Date.now()
+      }));
+
+      if (isEnabled && audioTrack) {
+        console.log('🎤 User audio enabled - forwarding to voice server');
+        // In a real implementation, you would capture audio data here
+        // For now, we'll rely on the bot's audio processing
+      }
+    }
+  };
+
+  // Disconnect from voice server
+  const disconnectFromVoiceServer = () => {
+    if (voiceServerWs) {
+      voiceServerWs.close();
+      setVoiceServerWs(null);
+      setVoiceServerConnected(false);
+      setIsBotSpeaking(false);
+    }
   };
 
   // ========================
@@ -824,16 +776,20 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
       console.log('✅ Access token received');
 
       // Connect to room
-      const connectOptions = {
-        name: roomName.trim(),
-        audio: true,
-        video: true,
-        dominantSpeaker: true,
-        networkQuality: true,
-        preferredVideoCodecs: ['VP8'],
-        preferredAudioCodecs: ['opus'],
-        tracks: [audioTrack, videoTrack]
-      };
+      const           connectOptions = {
+            name: roomName.trim(),
+            audio: true,  // Audio starts muted to other participants
+            video: true,
+            dominantSpeaker: true,
+            networkQuality: true,
+            preferredVideoCodecs: ['VP8'],
+            preferredAudioCodecs: ['opus'],
+            tracks: [audioTrack, videoTrack]
+          };
+
+          // Set initial audio state to muted, but don't disable track yet
+          // This allows Twilio room to connect properly, then we mute after connection
+          setIsAudioEnabled(false);
 
       console.log('🔄 Attempting to connect to Twilio with token and options...');
       console.log('🔧 Connect options:', connectOptions);
@@ -867,6 +823,11 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
 
       connectedRoom.on('disconnected', (room, error) => {
         console.log('📞 Disconnected from room:', room.name, error);
+        if (error) {
+          console.error('Room disconnection error:', error);
+        } else {
+          console.log('Room disconnected normally');
+        }
         handleRoomDisconnected();
       });
 
@@ -880,29 +841,69 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
         }
       }
 
-      // Enable audio context immediately
-      if (window.speechSynthesis) {
-        try {
-          window.speechSynthesis.speak(new SpeechSynthesisUtterance(' ')); // Minimal utterance to enable audio
-          console.log('✅ Audio context enabled');
-        } catch (e) {
-          console.log('⚠️ Audio context enable failed:', e);
-        }
-      }
+          // Enable audio context immediately
+          if (window.speechSynthesis) {
+            try {
+              window.speechSynthesis.speak(new SpeechSynthesisUtterance(' ')); // Minimal utterance to enable audio
+              console.log('✅ Audio context enabled');
+            } catch (e) {
+              console.log('⚠️ Audio context enable failed:', e);
+            }
+          }
 
-      // Speech recognition will be started by a guarded effect when connected
+          // Initialize Web Audio API context
+          try {
+            initializeAudioContext();
+          } catch (e) {
+            console.log('⚠️ Web Audio API initialization failed:', e);
+          }
 
-      // Auto-join AI bot immediately (non-blocking)
-      setTimeout(() => connectMadaraBot(roomName.trim()), 100);
+          // Pre-initialize speech recognition to avoid errors
+          try {
+            if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
+              const testRecognition = initializeSpeechRecognition();
+              if (testRecognition) {
+                console.log('🎤 Speech recognition initialized successfully');
+              }
+            }
+          } catch (e) {
+            console.log('⚠️ Speech recognition initialization failed:', e);
+          }
 
-      // Notify parent component
-      if (onRoomJoined) {
-        onRoomJoined({
-          roomName: connectedRoom.name,
-          identity: identity,
-          participants: connectedRoom.participants.size
-        });
-      }
+          // Notify parent component
+          if (onRoomJoined) {
+            onRoomJoined({
+              roomName: connectedRoom.name,
+              identity: identity,
+              participants: connectedRoom.participants.size
+            });
+          }
+
+          // Mute audio track after room is stable (for privacy)
+          setTimeout(() => {
+            if (audioTrack && audioTrack.isEnabled) {
+              audioTrack.disable();
+              console.log('🔇 Audio muted for privacy after room connection');
+            }
+          }, 1000);
+
+          // Connect to voice server for AI interactions
+          setTimeout(() => {
+            try {
+              connectToVoiceServer(connectedRoom.name, identity);
+            } catch (error) {
+              console.error('Error connecting to voice server:', error);
+            }
+          }, 1500);
+
+          // Add Madara bot as a participant (will be auto-connected by backend)
+          setTimeout(() => {
+            try {
+              addMadaraBotParticipant();
+            } catch (error) {
+              console.error('Error adding Madara bot participant:', error);
+            }
+          }, 2000); // Small delay to simulate bot joining
 
     } catch (error) {
       console.error('❌ Failed to join room:', error);
@@ -927,12 +928,14 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
     if (room && room.state !== 'disconnected') {
       try { room.disconnect(); } catch (_) {}
     }
-    stopAudioTranscription();
     handleRoomDisconnected();
   };
 
   // Handle room disconnection
   const handleRoomDisconnected = () => {
+    // Disconnect from voice server
+    disconnectFromVoiceServer();
+
     cleanupLocalTracks();
     setRoom(null);
 
@@ -942,67 +945,11 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
     setDominantSpeaker(null);
     setRoomState('disconnected');
     remoteVideosRef.current.clear();
-    
-    // Clear bot polling interval when leaving room
-    if (window.botPollingInterval) {
-      clearInterval(window.botPollingInterval);
-      window.botPollingInterval = null;
-    }
 
     if (onRoomLeft) {
       onRoomLeft();
     }
   };
-
-  // Keep parent informed of participant/local state changes without causing loops
-  const lastParticipantsKeyRef = useRef('');
-
-  useEffect(() => {
-    if (!onParticipantsChange) return;
-    if (!room || roomState !== 'connected') return;
-
-    const participantList = Array.from(participants.values()).map(p => ({
-      sid: p.sid,
-      identity: p.identity,
-      isLocal: false,
-      audioEnabled: p.audioTracks ? (p.audioTracks.size > 0 && Array.from(p.audioTracks.values())[0]?.isEnabled) : !!p.isAIBot,
-      videoEnabled: p.videoTracks ? (p.videoTracks.size > 0 && Array.from(p.videoTracks.values())[0]?.isEnabled) : false,
-    }));
-
-    participantList.unshift({
-      sid: 'local',
-      identity: identity,
-      isLocal: true,
-      audioEnabled: isAudioEnabled,
-      videoEnabled: isVideoEnabled,
-    });
-
-    if (isAIBotConnected) {
-      participantList.push({
-        sid: 'AI-BOT-MADARA',
-        identity: 'Madara Uchiha',
-        isLocal: false,
-        audioEnabled: false,
-        videoEnabled: false,
-        isAIBot: true
-      });
-    }
-
-    // Create a stable key to detect changes
-    const key = JSON.stringify(participantList.map(p => ({ s: p.sid, i: p.identity, l: !!p.isLocal, a: !!p.audioEnabled, v: !!p.videoEnabled })));
-    if (key === lastParticipantsKeyRef.current) return;
-    lastParticipantsKeyRef.current = key;
-
-    onParticipantsChange(participantList);
-  }, [onParticipantsChange, participants, identity, isAudioEnabled, isVideoEnabled, isAIBotConnected, room?.sid, roomState]);
-
-  // Auto-start speech recognition when room becomes connected (single guarded start)
-  useEffect(() => {
-    if (!room || roomState !== 'connected') return;
-    if (isListening || isStartingRecognitionRef.current || recognitionRef.current) return;
-    console.log('🎤 Room connected! Starting speech recognition (guarded)...');
-    startAudioTranscription();
-  }, [room?.sid, roomState, isListening]); // Remove startAudioTranscription from deps to prevent loop
 
   // ========================
   // MEDIA CONTROLS
@@ -1025,11 +972,6 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
       }
       setIsRecording(true);
       console.log('🎥 Recording started:', data);
-
-      // Also start local transcription if not already running
-      if (!isListening) {
-        startAudioTranscription();
-      }
     } catch (err) {
       console.error('Start recording error:', err);
       setError(`Start recording failed: ${err.message}`);
@@ -1053,11 +995,6 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
       }
       setIsRecording(false);
       console.log('⏹️ Recording stopped:', data);
-
-      // Also stop local transcription
-      if (isListening) {
-        stopAudioTranscription();
-      }
     } catch (err) {
       console.error('Stop recording error:', err);
       setError(`Stop recording failed: ${err.message}`);
@@ -1079,12 +1016,18 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
   // Toggle audio
   const toggleAudio = async () => {
     if (localAudioTrack) {
+      const newAudioState = !isAudioEnabled;
+
       if (isAudioEnabled) {
         localAudioTrack.disable();
       } else {
         localAudioTrack.enable();
       }
-      setIsAudioEnabled(!isAudioEnabled);
+
+      setIsAudioEnabled(newAudioState);
+
+      // Notify voice server about audio state change
+      handleUserAudioChange(localAudioTrack, newAudioState);
     }
   };
 
@@ -1142,6 +1085,15 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
     }
   };
 
+  // Mark bot as connected when room is joined
+  useEffect(() => {
+    if (roomState === 'connected') {
+      setBotConnected(true);
+    } else {
+      setBotConnected(false);
+    }
+  }, [roomState]);
+
   // Cleanup on unmount
   useEffect(() => {
     return () => {
@@ -1149,28 +1101,70 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
         room.disconnect();
       }
       cleanupLocalTracks();
-      
-      // Clear bot polling interval
-      if (window.botPollingInterval) {
-        clearInterval(window.botPollingInterval);
-        window.botPollingInterval = null;
+
+      // Stop speech recognition
+      if (recognition) {
+        try {
+          recognition.stop();
+        } catch (error) {
+          console.error('Error stopping speech recognition during cleanup:', error);
+        }
       }
     };
-  }, []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room]); // Intentionally excluding cleanupLocalTracks and recognition to prevent re-running
+
+  // Keep parent informed of participant/local state changes without causing loops
+  const lastParticipantsKeyRef = useRef('');
+
+  useEffect(() => {
+    if (!onParticipantsChange) return;
+    if (!room || roomState !== 'connected') return;
+
+    const participantList = Array.from(participants.values()).map(p => ({
+      sid: p.sid,
+      identity: p.identity,
+      isLocal: false,
+      audioEnabled: p.audioTracks ? (p.audioTracks.size > 0 && Array.from(p.audioTracks.values())[0]?.isEnabled) : false,
+      videoEnabled: p.videoTracks ? (p.videoTracks.size > 0 && Array.from(p.videoTracks.values())[0]?.isEnabled) : false,
+    }));
+
+    participantList.unshift({
+      sid: 'local',
+      identity: identity,
+      isLocal: true,
+      audioEnabled: isAudioEnabled,
+      videoEnabled: isVideoEnabled,
+    });
+
+    // Create a stable key to detect changes
+    const key = JSON.stringify(participantList.map(p => ({ s: p.sid, i: p.identity, l: !!p.isLocal, a: !!p.audioEnabled, v: !!p.videoEnabled })));
+    if (key === lastParticipantsKeyRef.current) return;
+    lastParticipantsKeyRef.current = key;
+
+    // Use setTimeout to avoid immediate re-renders during room connection
+    // Increase delay to prevent interference with speech recognition
+    setTimeout(() => {
+      onParticipantsChange(participantList);
+    }, 200);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onParticipantsChange, participants, identity, isAudioEnabled, isVideoEnabled, room?.sid]); // Intentionally excluding room and roomState
 
   // ========================
   // RENDER METHODS
   // ========================
 
-  // Render join form
-  const renderJoinForm = () => (
+
+  return (
+    <div className="w-full h-full">
+      {(roomState === 'disconnected' && !room) ? (
     <div className="bg-white rounded-xl shadow-lg border border-slate-200 p-8 max-w-md mx-auto">
       <div className="text-center mb-6">
         <div className="w-16 h-16 bg-blue-100 rounded-full flex items-center justify-center mx-auto mb-4">
           <Video className="w-8 h-8 text-blue-600" />
         </div>
-        <h2 className="text-2xl font-bold text-slate-900 mb-2">Join Interview Room</h2>
-        <p className="text-slate-600">Enter your details to join the video interview</p>
+            <h2 className="text-2xl font-bold text-slate-900 mb-2">Join Video Room</h2>
+            <p className="text-slate-600">Enter your details to join the video meeting</p>
       </div>
 
       {error && (
@@ -1181,9 +1175,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
       )}
 
       <form onSubmit={(e) => {
-        console.log('📝 FORM SUBMITTED!');
         e.preventDefault();
-        console.log('📝 preventDefault called, about to call joinRoom...');
         joinRoom();
       }} className="space-y-4">
         <div>
@@ -1208,7 +1200,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
             type="text"
             value={roomName}
             onChange={(e) => setRoomName(e.target.value)}
-            placeholder="interview-room-123"
+                placeholder="meeting-room-123"
             className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
             required
           />
@@ -1216,12 +1208,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
 
         <button
           type="submit"
-          onClick={(e) => {
-            console.log('🔵 BUTTON CLICKED!');
-            console.log('🔵 Button disabled?', roomState === 'connecting');
-            console.log('🔵 Current roomState:', roomState);
-          }}
-          disabled={roomState === 'connecting' || roomState === 'connected' || !!room}
+              disabled={roomState === 'connecting' || roomState === 'connected'}
           className="w-full bg-gradient-to-r from-blue-500 to-blue-600 text-white py-3 px-4 rounded-lg hover:from-blue-600 hover:to-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-lg font-medium"
         >
           {roomState === 'connecting' ? (
@@ -1230,45 +1217,64 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
               Joining Room...
             </div>
           ) : (
-            'Join Interview'
+                'Join Meeting'
           )}
         </button>
       </form>
 
-      <div className="mt-6 text-center text-sm text-slate-500">
-        <p>🎥 Camera and microphone access required</p>
-        <p>🤖 AI Interview Bot will join automatically</p>
-      </div>
+              <div className="mt-6 text-center text-sm text-slate-500">
+                <p>🎥 Camera and microphone access required</p>
+                <p className="text-xs mt-1">🔇 Audio starts muted for privacy - unmute when ready to speak</p>
+              </div>
     </div>
-  );
-
-  // Render video grid
-  const renderVideoGrid = () => {
-    const participantArray = Array.from(participants.values());
-    const totalParticipants = participantArray.length + 1; // +1 for local participant
-
-    return (
+      ) : (
       <div className="bg-slate-900 rounded-xl overflow-hidden shadow-2xl">
-        {/* Room header */}
-        <div className="bg-slate-800 px-6 py-4 flex items-center justify-between">
-          <div className="flex items-center space-x-3">
-            <div className="w-3 h-3 bg-green-500 rounded-full animate-pulse"></div>
-            <h3 className="text-white font-semibold">Interview Room: {room?.name}</h3>
-            <span className="bg-slate-700 text-slate-300 px-2 py-1 rounded-full text-xs">
-              <Users className="w-3 h-3 inline mr-1" />
-              {totalParticipants} participants
-            </span>
-          </div>
+              {/* Room header */}
+              <div className="bg-slate-800 px-6 py-4 flex items-center justify-between">
+                <div className="flex items-center space-x-3">
+                  <div className="w-3 h-3 bg-green-500 rounded-full animate-pulse"></div>
+                  <h3 className="text-white font-semibold">Meeting Room: {room?.name}</h3>
+                  <span className="bg-slate-700 text-slate-300 px-2 py-1 rounded-full text-xs">
+                    <Users className="w-3 h-3 inline mr-1" />
+                    {Array.from(participants.values()).length + 1} participants
+                  </span>
+                  {/* Bot Status Indicator */}
+                  <span className={`px-2 py-1 rounded-full text-xs flex items-center space-x-1 ${
+                    botConnected ? 'bg-green-600 text-white' : 'bg-gray-600 text-white'
+                  }`}>
+                    <div className={`w-2 h-2 rounded-full ${
+                      botConnected ? 'bg-green-300' : 'bg-gray-300'
+                    }`}></div>
+                    <span>
+                      {botConnected ? '🤖 Bot Connected' : '🔌 Bot Offline'}
+                    </span>
+                  </span>
 
-          <div className="text-slate-400 text-sm">
-            Connected as: <span className="text-white font-medium">{identity}</span>
-          </div>
-        </div>
+                  {/* Voice AI Status Indicator */}
+                  <span className={`px-2 py-1 rounded-full text-xs flex items-center space-x-1 ${
+                    voiceServerConnected ? 'bg-blue-600 text-white' : 'bg-gray-600 text-white'
+                  }`}>
+                    <div className={`w-2 h-2 rounded-full ${
+                      voiceServerConnected ? (isBotSpeaking || isPlayingAudio ? 'bg-green-300 animate-pulse' : 'bg-blue-300') : 'bg-gray-300'
+                    }`}></div>
+                    <span>
+                      {voiceServerConnected
+                        ? (isBotSpeaking || isPlayingAudio ? '🔊 AI Speaking' : '🎤 AI Voice Ready')
+                        : '🔇 Voice Offline'
+                      }
+                    </span>
+                  </span>
+                </div>
+
+                <div className="text-slate-400 text-sm">
+                  Connected as: <span className="text-white font-medium">{identity}</span>
+                </div>
+              </div>
 
         {/* Video grid */}
         <div className={`p-4 grid gap-4 ${
-          totalParticipants <= 2 ? 'grid-cols-1 md:grid-cols-2' :
-          totalParticipants <= 4 ? 'grid-cols-2' :
+            (Array.from(participants.values()).length + 1) <= 2 ? 'grid-cols-1 md:grid-cols-2' :
+            (Array.from(participants.values()).length + 1) <= 4 ? 'grid-cols-2' :
           'grid-cols-2 lg:grid-cols-3'
         }`}>
           {/* Local participant */}
@@ -1290,7 +1296,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
           </div>
 
           {/* Remote participants */}
-          {participantArray.map(participant => (
+            {Array.from(participants.values()).map(participant => (
             <ParticipantVideo
               key={participant.sid}
               participant={participant}
@@ -1298,16 +1304,6 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
               videoElement={remoteVideosRef.current.get(participant.sid)}
             />
           ))}
-
-          {/* Empty slots for AI bot if not connected */}
-          {totalParticipants < 1 && (
-            <div className="relative aspect-video bg-slate-800 rounded-lg overflow-hidden border-2 border-dashed border-slate-600 flex items-center justify-center">
-              <div className="text-center text-slate-400">
-                <Loader2 className="w-8 h-8 animate-spin mx-auto mb-2" />
-                <p className="text-sm">Waiting for AI Interview Bot...</p>
-              </div>
-            </div>
-          )}
         </div>
 
         {/* Media controls */}
@@ -1372,88 +1368,59 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft, onMessageR
           >
             <PhoneOff className="w-5 h-5" />
           </button>
-          {/* Test TTS to unlock audio autoplay policies */}
-          <button
-            onClick={() => playBrowserTTS('Audio unlocked. Hello! I am ready to speak when needed.')}
-            className="ml-2 px-3 py-2 rounded bg-slate-700 hover:bg-slate-600 text-white text-xs"
-            title="Test TTS"
-          >
-            Test TTS
-          </button>
         </div>
 
-        {/* Audio Transcription Display */}
+        {/* Speech Recognition Controls */}
         <div className="bg-slate-800 px-6 py-4 border-t border-slate-700">
-          <div className="flex items-center justify-between mb-2">
-            <div className="flex items-center space-x-2">
-              <h4 className="text-white font-medium">AI Voice Interview (Automatic)</h4>
-              {isListening && (
-                <div className="flex items-center space-x-1 text-green-400">
-                  <div className="w-2 h-2 bg-green-400 rounded-full animate-pulse"></div>
-                  <span className="text-xs">Transcribing mic...</span>
-                </div>
-              )}
-            </div>
-            <div className="flex space-x-2">
-              {/* Status indicator only - transcription is automatic */}
-              <div
-                className={`px-3 py-1 rounded text-xs font-medium ${
-                  isListening
-                    ? 'bg-green-500 text-white'
-                    : 'bg-slate-600 text-gray-300'
-                }`}
-              >
-                Auto-Transcription: {isListening ? 'Active' : 'Inactive'}
+          <div className="flex items-center justify-center space-x-4 mb-3">
+            <button
+              onClick={isListening ? stopListening : startListening}
+              disabled={roomState !== 'connected'}
+              className={`p-3 rounded-full transition-all ${
+                roomState !== 'connected'
+                  ? 'bg-gray-500 text-gray-300 cursor-not-allowed'
+                  : isListening
+                  ? 'bg-red-500 hover:bg-red-600 text-white animate-pulse'
+                  : 'bg-green-500 hover:bg-green-600 text-white'
+              }`}
+              title={
+                roomState !== 'connected'
+                  ? 'Join room first to use speech recognition'
+                  : isListening ? 'Stop speech recognition' : 'Start speech recognition'
+              }
+            >
+              {isListening ? '🎤' : '🎙️'}
+            </button>
+
+            <div className="flex-1 text-center">
+              <div className="text-xs text-slate-400 mb-1">
+                Speech Recognition (for transcription only)
               </div>
-              {room && (
-                <button
-                  onClick={() => (isRecording ? stopRecording() : startRecording())}
-                  className={`px-3 py-1 rounded text-xs font-medium transition-all ${
-                    isRecording ? 'bg-red-500 hover:bg-red-600 text-white' : 'bg-slate-600 hover:bg-slate-700 text-white'
-                  }`}
-                >
-                  {isRecording ? 'Stop Room Recording' : 'Start Room Recording'}
-                </button>
-              )}
+              <div className="text-sm text-slate-300">
+                {isListening ? '🎤 Listening for transcription...' : 'Click to transcribe your speech'}
+              </div>
+            </div>
+
+            {transcription && (
               <button
-                onClick={() => {
-                  setAudioTranscription('');
-                }}
-                className="px-3 py-1 rounded text-xs font-medium bg-slate-600 hover:bg-slate-700 text-white transition-all"
+                onClick={() => setTranscription('')}
+                className="p-2 rounded-full bg-slate-600 hover:bg-slate-500 text-white text-sm"
+                title="Clear transcription"
               >
-                Clear
+                🗑️
               </button>
-            </div>
-          </div>
-          <div className="bg-slate-900 rounded-lg p-3 min-h-20 max-h-32 overflow-y-auto">
-            {audioTranscription ? (
-              <div className="space-y-1">
-                <p className="text-slate-300 text-sm leading-relaxed whitespace-pre-line">{audioTranscription}</p>
-                <div className="text-xs text-slate-500 mt-2">
-                  📝 Transcription is being processed by AI for interview analysis
-                </div>
-              </div>
-            ) : (
-              <div className="text-center py-4">
-                <p className="text-slate-500 text-sm italic mb-2">
-                  {isListening ? 'Listening for speech...' : 'Automatic speech recognition will start when you join the room'}
-                </p>
-                <div className="text-xs text-slate-600">
-                  🎯 AI will analyze your responses automatically • 🎥 No buttons needed - just speak naturally
-                </div>
-              </div>
             )}
           </div>
+
+          {transcription && (
+            <div className="bg-slate-700 rounded-lg p-3 text-white text-sm max-h-20 overflow-y-auto">
+              <strong>🎤 Your speech transcription:</strong><br />
+              {transcription}
+            </div>
+          )}
         </div>
-      </div>
-    );
-  };
-
-  // Removed excessive render logging to prevent console spam
-
-  return (
-    <div className="w-full h-full">
-      {(roomState === 'disconnected' && !room) ? renderJoinForm() : renderVideoGrid()}
+                </div>
+              )}
     </div>
   );
 };
@@ -1495,27 +1462,16 @@ const ParticipantVideo = ({ participant, isDominantSpeaker, videoElement }) => {
         <div ref={videoRef} className="w-full h-full" />
       ) : (
         <div className="w-full h-full flex items-center justify-center">
-          {participant.isAIBot || participant.identity === 'Madara Uchiha' ? (
-            <div className="text-center">
-              <div className="w-24 h-24 bg-gradient-to-br from-red-600 to-purple-600 rounded-full flex items-center justify-center mb-2 mx-auto animate-pulse">
-                <span className="text-white text-2xl">🤖</span>
-              </div>
-              <div className="text-red-400 font-semibold text-sm">AI Interviewer</div>
-              <div className="text-slate-400 text-xs">Madara Uchiha</div>
-            </div>
-          ) : (
             <div className="w-16 h-16 bg-slate-600 rounded-full flex items-center justify-center">
               <span className="text-white text-lg font-semibold">
                 {participant.identity.charAt(0).toUpperCase()}
               </span>
             </div>
-          )}
         </div>
       )}
 
       <div className="absolute bottom-2 left-2 bg-black bg-opacity-50 text-white px-2 py-1 rounded text-sm">
         {participant.identity}
-        {(participant.isAIBot || participant.identity === 'Madara Uchiha') && ' 🤖'}
       </div>
 
       <div className="absolute top-2 right-2 flex space-x-1">

@@ -12,7 +12,7 @@ function App() {
   const [messages, setMessages] = useState([
     {
       id: 1,
-      sender: "AI Interviewer Bot",
+      sender: "System",
       message: "Welcome! Let's begin with introductions.",
       timestamp: new Date(Date.now() - 60000),
     },
@@ -28,7 +28,6 @@ function App() {
     { id: 1, name: "John Smith", role: "Host", isHost: true, isMuted: false, cameraOn: true },
     { id: 2, name: "You", role: "Candidate", isMe: true, isMuted: false, cameraOn: true },
     { id: 3, name: "Sarah Johnson", role: "HR Manager", isMuted: true, cameraOn: true },
-    { id: 4, name: "AI Interviewer Bot", role: "AI Assistant", isBot: true, isMuted: false, cameraOn: false },
   ];
 
   // Use video participants when in call, otherwise use default
@@ -36,12 +35,10 @@ function App() {
     ? videoParticipants.map(p => ({
         id: p.sid,
         name: p.identity,
-        role: p.identity.includes('AI') ? "AI Interview Bot" :
-              p.identity.includes('Bot') ? "AI Assistant" :
-              p.isLocal ? "Candidate (You)" : "Interviewer",
-        isHost: !p.isLocal && !p.identity.includes('AI'),
+        role: p.isLocal ? "Candidate (You)" : "Interviewer",
+        isHost: !p.isLocal,
         isMe: p.isLocal,
-        isBot: p.identity.includes('AI') || p.identity.includes('Bot'),
+        isBot: false,
         isMuted: !p.audioEnabled,
         cameraOn: p.videoEnabled
       }))
@@ -74,34 +71,6 @@ function App() {
     return () => clearInterval(timer);
   }, []);
 
-  // Enhanced AI messages when in video call
-  useEffect(() => {
-    const aiMessages = isInVideoCall
-      ? [
-          "I can see you're ready for the interview. Let's start with your background.",
-          "Tell me about a challenging project you've worked on recently.",
-          "How do you approach debugging complex issues in React applications?",
-          "Walk me through your problem-solving methodology.",
-          "What interests you most about this role and our company?",
-        ]
-      : [
-          "Tell me about your experience with React.",
-          "How would you optimize this code?",
-          "What's your approach to problem-solving?",
-        ];
-
-    const interval = setInterval(() => {
-      const randomMessage = aiMessages[Math.floor(Math.random() * aiMessages.length)];
-      setMessages(prev => [...prev, {
-        id: Date.now(),
-        sender: "AI Interviewer Bot",
-        message: randomMessage,
-        timestamp: new Date(),
-      }]);
-    }, isInVideoCall ? 45000 : 90000); // More frequent when in video call
-
-    return () => clearInterval(interval);
-  }, [isInVideoCall]);
 
   // Twilio Room event handlers
   const handleRoomJoined = (roomData) => {
@@ -114,7 +83,7 @@ function App() {
 
     // Add system message
     setMessages(prev => [...prev, {
-      id: Date.now(),
+      id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       sender: "System",
       message: `🎥 Video interview started in room: ${roomData.roomName}`,
       timestamp: new Date(),
@@ -132,7 +101,7 @@ function App() {
 
     // Add system message
     setMessages(prev => [...prev, {
-      id: Date.now(),
+      id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       sender: "System",
       message: "📞 Video interview ended",
       timestamp: new Date(),
