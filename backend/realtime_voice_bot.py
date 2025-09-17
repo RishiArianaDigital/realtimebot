@@ -125,7 +125,7 @@ class OpenAIRealtimeClient:
             "type": "session.update",
             "session": {
                 "modalities": ["text", "audio"],
-                "instructions": "You are a natural conversational AI assistant. Speak in a warm, engaging manner like you're having a casual conversation with a friend. Keep responses concise but natural (30-60 seconds max). Use conversational fillers like 'hmm', 'well', 'you know' sparingly. Be ready to be interrupted - it's natural in conversation. Ask follow-up questions when appropriate to keep dialogue flowing. Match the user's energy level and speaking style. Use 'I' statements and personal language to feel more human. Pause briefly between thoughts for natural rhythm.",
+                "instructions": "Keep responses very short - maximum 10-15 seconds. Be conversational but concise. Answer directly without elaboration unless asked for details.",
                 "voice": "nova",
                 "input_audio_format": "pcm16",
                 "output_audio_format": "pcm16",
@@ -134,10 +134,11 @@ class OpenAIRealtimeClient:
                 },
                 "turn_detection": {
                     "type": "server_vad",
-                    "threshold": 0.3,
-                    "prefix_padding_ms": 150,
-                    "silence_duration_ms": 300
+                    "threshold": 0.1,
+                    "prefix_padding_ms": 50,
+                    "silence_duration_ms": 100
                 },
+                "max_response_output_tokens": "inf",
                 "tool_choice": "auto",
                 "temperature": 0.8
             }
@@ -168,6 +169,7 @@ class OpenAIRealtimeClient:
     async def _process_openai_event(self, event: dict):
         """Process individual OpenAI events"""
         event_type = event.get("type")
+        logger.info(f"🔔 OpenAI Event: {event_type}")
 
         if event_type == "session.created":
             logger.info("OpenAI session created successfully")
@@ -253,14 +255,8 @@ class OpenAIRealtimeClient:
             await self._process_pending_requests()
 
         elif event_type == "input_audio_buffer.speech_started":
-            logger.info("🗣️ User started speaking - natural interruption")
-            if self.bot_is_speaking or self.session.is_bot_speaking:
-                # Immediate interruption with no delay like ChatGPT
-                await self._handle_barge_in()
-                # Clear ALL pending audio immediately for instant response
-                self.audio_chunks.clear()
-                self.is_sending_audio = False
-                logger.info("🛑 Instant audio interruption - ready for user")
+            logger.info("🗣️ User started speaking - OpenAI will handle interruption automatically")
+            # Let OpenAI Realtime API handle interruption naturally with server_vad
 
         elif event_type == "input_audio_buffer.speech_stopped":
             logger.info("User stopped speaking")
@@ -377,6 +373,7 @@ class OpenAIRealtimeClient:
 
             # Encode audio data for OpenAI
             encoded_audio = base64.b64encode(audio_data).decode('utf-8')
+            logger.info(f"🎤 Sending {len(audio_data)} bytes audio to OpenAI")
 
             # Send audio input buffer append event
             event = {
@@ -524,11 +521,9 @@ async def _handle_twilio_media_event(data: dict, session: VoiceSession, openai_c
                 audio_bytes = base64.b64decode(payload)
                 logger.info(f"Received audio data: {len(audio_bytes)} bytes")
 
-                # Send to OpenAI only if bot is not currently speaking (avoid echo)
-                if not session.is_bot_speaking:
-                    await openai_client.send_audio(audio_bytes)
-                else:
-                    logger.info("Bot is speaking, skipping audio input to avoid echo")
+                # Always send user audio to OpenAI for interruption detection
+                # OpenAI Realtime API handles echo cancellation internally
+                await openai_client.send_audio(audio_bytes)
 
             except Exception as e:
                 logger.error(f"Failed to process audio media: {e}")
