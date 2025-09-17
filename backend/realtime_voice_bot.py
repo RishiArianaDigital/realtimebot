@@ -125,8 +125,8 @@ class OpenAIRealtimeClient:
             "type": "session.update",
             "session": {
                 "modalities": ["text", "audio"],
-                "instructions": "You are a helpful AI assistant in a video meeting. Provide direct, concise answers to the user's question only. Do not deviate, do not ask follow-up questions, and do not add generic prompts like 'How can I assist you today?' or 'What else would you like to know?'. End your answer once you've addressed the question.",
-                "voice": "alloy",
+                "instructions": "You are a natural conversational AI assistant. Speak in a warm, engaging manner like you're having a casual conversation with a friend. Keep responses concise but natural (30-60 seconds max). Use conversational fillers like 'hmm', 'well', 'you know' sparingly. Be ready to be interrupted - it's natural in conversation. Ask follow-up questions when appropriate to keep dialogue flowing. Match the user's energy level and speaking style. Use 'I' statements and personal language to feel more human. Pause briefly between thoughts for natural rhythm.",
+                "voice": "nova",
                 "input_audio_format": "pcm16",
                 "output_audio_format": "pcm16",
                 "input_audio_transcription": {
@@ -134,12 +134,12 @@ class OpenAIRealtimeClient:
                 },
                 "turn_detection": {
                     "type": "server_vad",
-                    "threshold": 0.5,
-                    "prefix_padding_ms": 300,
-                    "silence_duration_ms": 500
+                    "threshold": 0.3,
+                    "prefix_padding_ms": 150,
+                    "silence_duration_ms": 300
                 },
                 "tool_choice": "auto",
-                "temperature": 0.6
+                "temperature": 0.8
             }
         }
 
@@ -210,8 +210,11 @@ class OpenAIRealtimeClient:
                     self.audio_chunks.append(audio_data)
                     logger.info(f"Buffered audio delta: {len(audio_data)} chars (total chunks: {len(self.audio_chunks)})")
 
-                    # Start sequential sending if not already in progress
-                    if not self.is_sending_audio:
+                    # Predictive buffering: start sending as soon as we have a few chunks for lower latency
+                    if len(self.audio_chunks) >= 2 and not self.is_sending_audio:
+                        asyncio.create_task(self._start_sequential_audio_sending())
+                    elif not self.is_sending_audio:
+                        # Start immediately if we don't have chunks yet
                         asyncio.create_task(self._start_sequential_audio_sending())
 
         elif event_type in ("response.output_audio.done", "response.audio.done"):
@@ -250,10 +253,14 @@ class OpenAIRealtimeClient:
             await self._process_pending_requests()
 
         elif event_type == "input_audio_buffer.speech_started":
-            logger.info("User speech detected - interrupting bot if speaking")
-            if self.session.is_bot_speaking:
-                # Implement barge-in: stop bot audio
+            logger.info("🗣️ User started speaking - natural interruption")
+            if self.bot_is_speaking or self.session.is_bot_speaking:
+                # Immediate interruption with no delay like ChatGPT
                 await self._handle_barge_in()
+                # Clear ALL pending audio immediately for instant response
+                self.audio_chunks.clear()
+                self.is_sending_audio = False
+                logger.info("🛑 Instant audio interruption - ready for user")
 
         elif event_type == "input_audio_buffer.speech_stopped":
             logger.info("User stopped speaking")
@@ -285,8 +292,9 @@ class OpenAIRealtimeClient:
                     await self._send_audio_to_twilio(audio_data)
                     logger.info(f"Sent audio chunk #{chunk_count}, remaining: {len(self.audio_chunks)}")
 
-                    # Small delay to ensure sequential processing (per OpenAI Realtime docs)
-                    await asyncio.sleep(0.05)  # 50ms delay between chunks
+                    # Dynamic delay based on conversation flow for natural pacing
+                    optimal_delay = self._calculate_optimal_pause(len(audio_data))
+                    await asyncio.sleep(optimal_delay)
                 elif self.bot_is_speaking:
                     # Wait for more chunks if bot is still speaking
                     await asyncio.sleep(0.01)
@@ -350,6 +358,15 @@ class OpenAIRealtimeClient:
 
         except Exception as e:
             logger.error(f"Failed to handle barge-in: {e}")
+
+    def _calculate_optimal_pause(self, chunk_size: int) -> float:
+        """Calculate natural pause based on audio chunk characteristics for ChatGPT-like flow"""
+        if chunk_size < 8000:  # Small chunk - quick response
+            return 0.01
+        elif chunk_size < 15000:  # Medium chunk - normal pace
+            return 0.02
+        else:  # Large chunk - slight pause for natural rhythm
+            return 0.025
 
     async def send_audio(self, audio_data: bytes):
         """Send user audio to OpenAI Realtime API"""

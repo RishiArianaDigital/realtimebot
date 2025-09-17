@@ -510,9 +510,10 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
       setCurrentAudioSource(source);
       currentAudioSourceRef.current = source;
 
-      // Create a gain node for volume control
+      // Create a gain node for volume control with smooth fade-in like ChatGPT
       const gainNode = context.createGain();
-      gainNode.gain.setValueAtTime(0.8, context.currentTime); // Slightly reduce volume to prevent distortion
+      gainNode.gain.setValueAtTime(0, context.currentTime);
+      gainNode.gain.linearRampToValueAtTime(0.8, context.currentTime + 0.01); // Subtle fade-in
 
       source.connect(gainNode);
       gainNode.connect(context.destination);
@@ -534,8 +535,8 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
 
           if (newQueue.length > 0 && context) {
             console.log('🎵 Playing next SEQUENTIAL chunk - remaining in queue:', newQueue.length);
-            // Continue playing next chunk with minimal delay for smooth audio
-            setTimeout(() => playAudioBuffer(newQueue[0], context), 10);
+            // Immediate playback for ChatGPT-like smooth flow
+            setTimeout(() => playAudioBuffer(newQueue[0], context), 5);
           } else {
             // All chunks finished playing
             isPlayingAudioRef.current = false;
