@@ -12,6 +12,8 @@ import logging
 from typing import Dict, Optional
 from dataclasses import dataclass
 from datetime import datetime
+import hashlib
+from collections import deque
 
 import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
@@ -36,8 +38,8 @@ TWILIO_API_KEY_SECRET = os.getenv("TWILIO_API_KEY_SECRET")
 if not OPENAI_API_KEY:
     raise ValueError("OPENAI_API_KEY environment variable is required")
 
-# Initialize OpenAI client
-client = openai.OpenAI(api_key=OPENAI_API_KEY)
+# Note: Do not initialize global OpenAI client at import time to avoid httpx/proxies issues
+# for certain system Python environments. We use the WebSocket Realtime API directly.
 
 # FastAPI app
 app = FastAPI(title="Realtime Voice Bot", version="1.0.0")
@@ -73,6 +75,17 @@ class OpenAIRealtimeClient:
         self.session = session
         self.websocket = None
         self.is_connected = False
+        # CRITICAL: Add bot speaking flag to prevent overlapping responses
+        self.bot_is_speaking = False
+        self.pending_requests = []  # Queue for user requests while bot is speaking
+
+        # CRITICAL: Audio chunk sequencing according to OpenAI Realtime API docs
+        self.audio_chunks = []  # Buffer to store audio deltas for sequential processing
+        self.is_sending_audio = False  # Flag to prevent concurrent audio sending
+
+        # Deduplication buffers to prevent duplicate audio playback
+        self.recent_chunk_hashes = set()
+        self.recent_hash_order = deque(maxlen=1024)
 
     async def connect(self):
         """Connect to OpenAI Realtime API via WebSocket"""
@@ -155,17 +168,61 @@ class OpenAIRealtimeClient:
         elif event_type == "conversation.item.created":
             logger.info("New conversation item created")
 
-        elif event_type == "response.audio.delta":
-            # Stream audio data to Twilio
-            audio_data = event.get("delta")
-            if audio_data and self.session.websocket:
-                self.session.is_bot_speaking = True
-                await self._send_audio_to_twilio(audio_data)
-                logger.info(f"Sent audio delta to Twilio: {len(audio_data)} chars")
+        elif event_type == "response.created":
+            logger.info("OpenAI response started")
+            self.bot_is_speaking = True
+            self.session.is_bot_speaking = True
 
-        elif event_type == "response.audio.done":
+            # Notify frontend that bot started speaking
+            if self.session.websocket:
+                await self.session.websocket.send_text(json.dumps({
+                    "event": "bot_speaking_started",
+                    "timestamp": datetime.now().isoformat()
+                }))
+
+        elif event_type in ("response.output_audio.delta", "response.audio.delta"):
+            # Buffer audio chunks for sequential processing according to OpenAI docs
+            audio_data = event.get("delta") or event.get("audio")
+            if audio_data and self.session.websocket:
+                # Deduplicate exact duplicate deltas (defensive)
+                try:
+                    chunk_hash = hashlib.sha1(audio_data.encode("utf-8")).hexdigest()
+                except Exception:
+                    chunk_hash = audio_data[:32]
+
+                if chunk_hash in self.recent_chunk_hashes:
+                    logger.info("Skipped duplicate audio delta (dedup)")
+                else:
+                    if len(self.recent_hash_order) == self.recent_hash_order.maxlen:
+                        popped = self.recent_hash_order.popleft()
+                        self.recent_chunk_hashes.discard(popped)
+                    self.recent_hash_order.append(chunk_hash)
+                    self.recent_chunk_hashes.add(chunk_hash)
+
+                    self.audio_chunks.append(audio_data)
+                    logger.info(f"Buffered audio delta: {len(audio_data)} chars (total chunks: {len(self.audio_chunks)})")
+
+                    # Start sequential sending if not already in progress
+                    if not self.is_sending_audio:
+                        asyncio.create_task(self._start_sequential_audio_sending())
+
+        elif event_type in ("response.output_audio.done", "response.audio.done"):
             logger.info("OpenAI audio response completed")
+            # Don't immediately set bot_is_speaking to False - wait for response.done
+
+        elif event_type == "response.done":
+            logger.info("OpenAI response fully completed")
+
+            # Wait for any remaining audio chunks to be sent
+            while self.is_sending_audio and self.audio_chunks:
+                await asyncio.sleep(0.1)
+
+            self.bot_is_speaking = False
             self.session.is_bot_speaking = False
+            self.audio_chunks.clear()  # Clear any remaining chunks
+            self.is_sending_audio = False
+            self.recent_chunk_hashes.clear()
+            self.recent_hash_order.clear()
 
             # Notify frontend that bot finished speaking
             if self.session.websocket:
@@ -173,6 +230,9 @@ class OpenAIRealtimeClient:
                     "event": "bot_speaking_stopped",
                     "timestamp": datetime.now().isoformat()
                 }))
+
+            # Process any pending requests that came in while bot was speaking
+            await self._process_pending_requests()
 
         elif event_type == "input_audio_buffer.speech_started":
             logger.info("User speech detected - interrupting bot if speaking")
@@ -190,6 +250,41 @@ class OpenAIRealtimeClient:
         elif event_type == "error":
             error_info = event.get("error", {})
             logger.error(f"OpenAI API error: {error_info}")
+
+    async def _start_sequential_audio_sending(self):
+        """Start sequential audio sending to prevent parallel playback"""
+        if self.is_sending_audio:
+            return  # Already sending
+
+        self.is_sending_audio = True
+        logger.info("Starting sequential audio sending")
+
+        try:
+            chunk_count = 0
+            # Continue until we've processed all chunks AND bot is done speaking
+            while True:
+                if self.audio_chunks:
+                    # Send the next chunk
+                    audio_data = self.audio_chunks.pop(0)
+                    chunk_count += 1
+                    await self._send_audio_to_twilio(audio_data)
+                    logger.info(f"Sent audio chunk #{chunk_count}, remaining: {len(self.audio_chunks)}")
+
+                    # Small delay to ensure sequential processing (per OpenAI Realtime docs)
+                    await asyncio.sleep(0.05)  # 50ms delay between chunks
+                elif self.bot_is_speaking:
+                    # Wait for more chunks if bot is still speaking
+                    await asyncio.sleep(0.01)
+                else:
+                    # No more chunks and bot is done speaking
+                    break
+
+            logger.info(f"Sequential audio sending completed - sent {chunk_count} total chunks")
+
+        except Exception as e:
+            logger.error(f"Error in sequential audio sending: {e}")
+        finally:
+            self.is_sending_audio = False
 
     async def _send_audio_to_twilio(self, audio_data: str):
         """Send OpenAI audio data to browser for playback"""
@@ -217,8 +312,14 @@ class OpenAIRealtimeClient:
                 "type": "response.cancel"
             }
             await self.websocket.send(json.dumps(interrupt_event))
+
+            # Clear audio buffers immediately on interruption
+            self.bot_is_speaking = False
             self.session.is_bot_speaking = False
-            logger.info("Sent interrupt signal to OpenAI")
+            self.audio_chunks.clear()
+            self.is_sending_audio = False
+
+            logger.info("Sent interrupt signal to OpenAI and cleared audio buffers")
 
         except Exception as e:
             logger.error(f"Failed to handle barge-in: {e}")
@@ -243,6 +344,44 @@ class OpenAIRealtimeClient:
 
         except Exception as e:
             logger.error(f"Failed to send audio to OpenAI: {e}")
+
+    async def _process_pending_requests(self):
+        """Process any user requests that were queued while bot was speaking"""
+        if self.pending_requests:
+            logger.info(f"Processing {len(self.pending_requests)} pending requests")
+
+            # Process only the latest request to avoid overwhelming the bot
+            latest_request = self.pending_requests[-1]
+            self.pending_requests.clear()
+
+            await self._send_user_message(latest_request)
+
+    async def _send_user_message(self, text: str):
+        """Send a user message to OpenAI and trigger response"""
+        try:
+            text_message = {
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": text}]
+                }
+            }
+            await self.websocket.send(json.dumps(text_message))
+
+            # Trigger response generation (ensure audio+text output modalities)
+            response_trigger = {
+                "type": "response.create",
+                "response": {
+                    "modalities": ["audio", "text"]
+                }
+            }
+            await self.websocket.send(json.dumps(response_trigger))
+
+            logger.info(f"Sent user message to OpenAI: {text}")
+
+        except Exception as e:
+            logger.error(f"Failed to send user message: {e}")
 
     async def disconnect(self):
         """Disconnect from OpenAI Realtime API"""
@@ -367,8 +506,13 @@ async def _handle_twilio_media_event(data: dict, session: VoiceSession, openai_c
                 }
                 await openai_client.websocket.send(json.dumps(test_message))
 
-                # Trigger response generation
-                response_trigger = {"type": "response.create"}
+                # Trigger response generation (ensure audio+text output modalities)
+                response_trigger = {
+                    "type": "response.create",
+                    "response": {
+                        "modalities": ["audio", "text"]
+                    }
+                }
                 await openai_client.websocket.send(json.dumps(response_trigger))
 
                 # Mark intro as sent
@@ -380,26 +524,14 @@ async def _handle_twilio_media_event(data: dict, session: VoiceSession, openai_c
         if text and openai_client.is_connected:
             logger.info(f"Processing user speech text: {text}")
 
-            # Send text message to OpenAI
-            try:
-                text_message = {
-                    "type": "conversation.item.create",
-                    "item": {
-                        "type": "message",
-                        "role": "user",
-                        "content": [{"type": "input_text", "text": text}]
-                    }
-                }
-                await openai_client.websocket.send(json.dumps(text_message))
-
-                # Trigger response generation
-                response_trigger = {"type": "response.create"}
-                await openai_client.websocket.send(json.dumps(response_trigger))
-
-                logger.info("Sent user text to OpenAI and triggered response")
-
-            except Exception as e:
-                logger.error(f"Failed to process user speech text: {e}")
+            # CRITICAL FIX: Check if bot is currently speaking
+            if openai_client.bot_is_speaking:
+                # Queue the request instead of processing immediately
+                openai_client.pending_requests.append(text)
+                logger.info(f"Bot is speaking, queued user request: {text} (queue size: {len(openai_client.pending_requests)})")
+            else:
+                # Bot is not speaking, process immediately
+                await openai_client._send_user_message(text)
 
 @app.get("/sessions")
 async def get_active_sessions():

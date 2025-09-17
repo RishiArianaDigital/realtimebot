@@ -54,6 +54,19 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
   const [audioContext, setAudioContext] = useState(null);
   const [audioBufferQueue, setAudioBufferQueue] = useState([]); // eslint-disable-line no-unused-vars
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
+  const [currentAudioSource, setCurrentAudioSource] = useState(null);
+
+  // Ref to store audio context for immediate access (prevents multiple contexts)
+  const audioContextRef = useRef(null);
+
+  // Ref to track audio playing state immediately (prevents race conditions)
+  const isPlayingAudioRef = useRef(false);
+
+  // Ref to hold current source synchronously to avoid stale state in callbacks
+  const currentAudioSourceRef = useRef(null);
+
+  // Ref to indicate server signaled no more chunks for current utterance
+  const serverFinishedRef = useRef(false);
 
   // Refs
   const localVideoRef = useRef();
@@ -355,9 +368,17 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
 
         track.attach(videoElement);
       } else if (track.kind === 'audio') {
-        track.attach();
+        // IMPORTANT: Do not attach remote audio tracks to prevent multiple audio sources
+        // All bot audio is handled through Web Audio API from Python server
+        console.log('🔇 Audio track detected but NOT attached to prevent duplicate audio');
 
-        console.log('🎤 Audio track attached');
+        // Only attach if it's NOT from the bot participant
+        if (participantSid !== 'madara-bot-sid') {
+          track.attach();
+          console.log('🎤 Human participant audio track attached:', participantSid);
+        } else {
+          console.log('🤖 Bot audio track ignored - using Web Audio API instead');
+        }
       }
     } catch (error) {
       console.error('Error attaching track:', error);
@@ -387,25 +408,38 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
   // WEB AUDIO API FUNCTIONS
   // ========================
 
-  // Initialize Web Audio API
+  // Initialize Web Audio API (TRUE singleton pattern using ref)
   const initializeAudioContext = () => {
-    if (!audioContext) {
-      try {
-        // Handle both AudioContext and webkitAudioContext for broader browser support
-        const AudioContextClass = window.AudioContext || window['webkitAudioContext'];
-        if (!AudioContextClass) {
-          throw new Error('Web Audio API not supported in this browser');
-        }
-        const context = new AudioContextClass();
-        setAudioContext(context);
-        console.log('🔊 Web Audio API initialized');
-        return context;
-      } catch (error) {
-        console.error('Failed to initialize Web Audio API:', error);
-        return null;
-      }
+    // Check ref first for immediate access
+    if (audioContextRef.current) {
+      console.log('🔊 Using existing Web Audio API context from ref');
+      return audioContextRef.current;
     }
-    return audioContext;
+
+    // Check state as fallback
+    if (audioContext) {
+      audioContextRef.current = audioContext;
+      console.log('🔊 Using existing Web Audio API context from state');
+      return audioContext;
+    }
+
+    // Create new context only if none exists
+    try {
+      const AudioContextClass = window.AudioContext || window['webkitAudioContext'];
+      if (!AudioContextClass) {
+        throw new Error('Web Audio API not supported in this browser');
+      }
+      const context = new AudioContextClass();
+
+      // Store in both ref and state
+      audioContextRef.current = context;
+      setAudioContext(context);
+      console.log('🔊 NEW Web Audio API context created (should only happen ONCE)');
+      return context;
+    } catch (error) {
+      console.error('Failed to initialize Web Audio API:', error);
+      return null;
+    }
   };
 
   // Convert base64 PCM16 to AudioBuffer
@@ -438,11 +472,15 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
     }
   };
 
-  // Play audio buffer
+  // Play audio buffer (with duplicate prevention)
   const playAudioBuffer = (audioBuffer, context) => {
     try {
       const source = context.createBufferSource();
       source.buffer = audioBuffer;
+
+      // Store reference to current source for stopping if needed
+      setCurrentAudioSource(source);
+      currentAudioSourceRef.current = source;
 
       // Create a gain node for volume control
       const gainNode = context.createGain();
@@ -452,18 +490,39 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
       gainNode.connect(context.destination);
 
       source.onended = () => {
+        // Ignore stale onended events from previous sources
+        if (currentAudioSourceRef.current !== source) {
+          console.log('⏭️ Ignoring stale onended from previous source');
+          return;
+        }
         console.log('🔊 Audio chunk finished playing');
-        // Play next chunk if available
+        setCurrentAudioSource(null); // Clear reference when done
+        currentAudioSourceRef.current = null;
+
+        // Play next chunk if available - SEQUENTIAL ONLY
         setAudioBufferQueue(prevQueue => {
           const newQueue = [...prevQueue];
           newQueue.shift(); // Remove the played chunk
+
           if (newQueue.length > 0 && context) {
-            // Reduce delay between chunks for smoother playback
-            setTimeout(() => playAudioBuffer(newQueue[0], context), 25);
+            console.log('🎵 Playing next SEQUENTIAL chunk - remaining in queue:', newQueue.length);
+            // Continue playing next chunk with minimal delay for smooth audio
+            setTimeout(() => playAudioBuffer(newQueue[0], context), 10);
           } else {
+            // All chunks finished playing
+            isPlayingAudioRef.current = false;
             setIsPlayingAudio(false);
-            // Don't immediately set bot speaking to false, wait for server confirmation
-            console.log('🔊 Audio queue finished, waiting for server confirmation');
+            if (!serverFinishedRef.current) {
+              console.log('🔊 SEQUENTIAL audio queue finished, waiting for server confirmation');
+            } else {
+              // Server already signaled stop; finalize utterance
+              setIsBotSpeaking(false);
+              setTimeout(() => {
+                if (roomState === 'connected' && !isListening && voiceServerConnected) {
+                  try { startListening(); } catch (_) {}
+                }
+              }, 500);
+            }
           }
           return newQueue;
         });
@@ -477,17 +536,17 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
       setIsPlayingAudio(false);
       setIsBotSpeaking(false);
       setAudioBufferQueue([]);
+      setCurrentAudioSource(null);
+      currentAudioSourceRef.current = null;
     }
   };
 
   // Process incoming audio data
   const handleBotAudioData = async (audioData) => {
     try {
-      let context = audioContext;
-      if (!context) {
-        context = initializeAudioContext();
-        if (!context) return;
-      }
+      // CRITICAL FIX: Get single audio context using ref-based singleton
+      const context = initializeAudioContext();
+      if (!context) return;
 
       // Resume context if suspended (required for user interaction)
       if (context.state === 'suspended') {
@@ -509,12 +568,17 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
         setAudioBufferQueue(prevQueue => {
           const newQueue = [...prevQueue, audioBuffer];
 
-          // Start playing if not already playing
-          if (!isPlayingAudio && newQueue.length === 1) {
+          // CRITICAL: Use ref for immediate check to prevent race conditions
+          // Only start playback if nothing is currently playing AND this is the first chunk
+          if (!isPlayingAudioRef.current && newQueue.length === 1) {
+            isPlayingAudioRef.current = true;
             setIsPlayingAudio(true);
             setIsBotSpeaking(true);
-            // Reduce delay to improve responsiveness
-            setTimeout(() => playAudioBuffer(newQueue[0], context), 50);
+            console.log('🎵 Starting SEQUENTIAL audio playback - queue length:', newQueue.length);
+            // Immediate playback for first chunk to reduce latency
+            setTimeout(() => playAudioBuffer(newQueue[0], context), 0);
+          } else {
+            console.log('🎵 Audio chunk QUEUED for sequential playback - queue length:', newQueue.length, 'currently playing:', isPlayingAudioRef.current);
           }
 
           return newQueue;
@@ -620,6 +684,7 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
 
       case 'bot_speaking_started':
         console.log('🤖 Bot started speaking');
+        serverFinishedRef.current = false;
         // Stop speech recognition to prevent interference
         if (isListening && recognition) {
           try {
@@ -629,30 +694,46 @@ const TwilioRoom = ({ onParticipantsChange, onRoomJoined, onRoomLeft }) => {
             console.log('Speech recognition already stopped');
           }
         }
+
+        // CRITICAL: Stop any existing audio sources to prevent overlapping voices
+        if (currentAudioSourceRef.current) {
+          try {
+            currentAudioSourceRef.current.stop();
+            console.log('🛑 Forcibly stopped existing audio source');
+          } catch (e) {
+            // Source might already be stopped
+          }
+        }
+
         // Clear any remaining audio queue and reset audio state
         setAudioBufferQueue([]);
+        isPlayingAudioRef.current = false;
         setIsPlayingAudio(false);
+        setCurrentAudioSource(null);
+        currentAudioSourceRef.current = null;
         setIsBotSpeaking(true);
         break;
 
       case 'bot_speaking_stopped':
         console.log('✅ Bot finished speaking');
-        // Clean up all audio state
-        setIsBotSpeaking(false);
-        setIsPlayingAudio(false);
-        setAudioBufferQueue([]);
 
-        // Re-enable speech recognition after a short delay
-        setTimeout(() => {
-          if (roomState === 'connected' && !isListening && voiceServerConnected) {
-            console.log('🎤 Re-enabling speech recognition after bot finished speaking');
-            try {
-              startListening();
-            } catch (e) {
-              console.log('Could not restart speech recognition:', e);
+        // Mark server finished, but do NOT interrupt ongoing playback; finalize when queue drains
+        serverFinishedRef.current = true;
+
+        // If nothing is currently playing and queue is empty, finalize immediately
+        if (!currentAudioSourceRef.current && audioBufferQueue.length === 0) {
+          setIsBotSpeaking(false);
+          isPlayingAudioRef.current = false;
+          setIsPlayingAudio(false);
+          setAudioBufferQueue([]);
+          setCurrentAudioSource(null);
+          currentAudioSourceRef.current = null;
+          setTimeout(() => {
+            if (roomState === 'connected' && !isListening && voiceServerConnected) {
+              try { startListening(); } catch (_) {}
             }
-          }
-        }, 500); // Wait 500ms before restarting to ensure audio is fully stopped
+          }, 500);
+        }
         break;
 
       case 'user_speech_detected':
