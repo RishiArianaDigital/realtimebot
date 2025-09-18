@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Mic,
   MicOff,
@@ -10,15 +10,68 @@ import {
   PhoneOff,
   Settings,
 } from 'lucide-react';
+import SimpleVoiceHandler from '../utils/SimpleVoiceHandler';
 
 const MeetingControls = () => {
-  const [isMuted, setIsMuted] = useState(false);
+  const [isMuted, setIsMuted] = useState(true); // Start muted
   const [isVideoOn, setIsVideoOn] = useState(true);
   const [isScreenSharing, setIsScreenSharing] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [voiceConnected, setVoiceConnected] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState('');
+
+  const voiceHandlerRef = useRef(null);
+
+  // Initialize voice handler
+  useEffect(() => {
+    voiceHandlerRef.current = new SimpleVoiceHandler();
+
+    // Set up callbacks
+    voiceHandlerRef.current.onConnectionChange = (connected) => {
+      setVoiceConnected(connected);
+      setVoiceStatus(connected ? 'Voice AI Ready' : 'Voice AI Disconnected');
+    };
+
+    voiceHandlerRef.current.onError = (error) => {
+      console.error('Voice error:', error);
+      setVoiceStatus(`Voice Error: ${error}`);
+    };
+
+    voiceHandlerRef.current.onLog = (message, type) => {
+      console.log(`[Voice ${type}] ${message}`);
+      if (type === 'success') {
+        setVoiceStatus(message);
+      }
+    };
+
+    // Connect to voice server
+    voiceHandlerRef.current.connect();
+
+    // Cleanup on unmount
+    return () => {
+      if (voiceHandlerRef.current) {
+        voiceHandlerRef.current.disconnect();
+      }
+    };
+  }, []);
 
   const handleMuteToggle = () => {
-    setIsMuted(!isMuted);
+    const newMutedState = !isMuted;
+    setIsMuted(newMutedState);
+
+    if (voiceHandlerRef.current && voiceConnected) {
+      if (!newMutedState) {
+        // Unmuted - start recording
+        voiceHandlerRef.current.startRecording();
+        setVoiceStatus('🎤 Voice AI Active - Listening...');
+      } else {
+        // Muted - stop recording
+        voiceHandlerRef.current.stopRecording();
+        setVoiceStatus('🔇 Voice AI Muted');
+      }
+    } else if (!voiceConnected) {
+      setVoiceStatus('⚠️ Voice AI not connected');
+    }
   };
 
   const handleVideoToggle = () => {
@@ -43,8 +96,27 @@ const MeetingControls = () => {
     }
   };
 
-  const handleJoinZoom = () => {
-    console.log('Joining Zoom meeting...');
+  const handleJoinZoom = async () => {
+    if (!voiceConnected) {
+      setVoiceStatus('⚠️ Voice AI not connected - connecting...');
+      voiceHandlerRef.current.connect();
+      return;
+    }
+
+    // Request microphone permission and start the voice bot
+    try {
+      await navigator.mediaDevices.getUserMedia({ audio: true });
+      setVoiceStatus('🎤 Microphone access granted - Voice AI ready!');
+
+      // If not muted, start recording immediately
+      if (!isMuted) {
+        voiceHandlerRef.current.startRecording();
+        setVoiceStatus('🎤 Voice AI Active - Listening...');
+      }
+    } catch (error) {
+      setVoiceStatus('❌ Microphone access denied');
+      console.error('Microphone permission denied:', error);
+    }
   };
 
   const controlButtons = [
@@ -104,7 +176,7 @@ const MeetingControls = () => {
             className="flex items-center space-x-2 bg-gradient-to-r from-blue-600 to-indigo-600 text-white px-4 py-2 rounded-lg hover:from-blue-700 hover:to-indigo-700 transition-all shadow-lg hover:shadow-xl"
           >
             <Video className="w-4 h-4" />
-            <span>Join Zoom Meeting</span>
+            <span>{voiceConnected ? 'Start Voice AI Bot' : 'Connect Voice AI'}</span>
           </button>
         </div>
 
@@ -148,6 +220,15 @@ const MeetingControls = () => {
           <div className="text-sm text-gray-600">
             Interview Session: <span className="font-medium">45:23</span>
           </div>
+          {voiceStatus && (
+            <div className={`text-xs px-2 py-1 rounded-full ${
+              voiceConnected
+                ? (isMuted ? 'bg-yellow-100 text-yellow-800' : 'bg-green-100 text-green-800')
+                : 'bg-red-100 text-red-800'
+            }`}>
+              {voiceStatus}
+            </div>
+          )}
         </div>
       </div>
 

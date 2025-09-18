@@ -126,7 +126,7 @@ class OpenAIRealtimeClient:
             "session": {
                 "modalities": ["text", "audio"],
                 "instructions": "Keep responses very short - maximum 10-15 seconds. Be conversational but concise. Answer directly without elaboration unless asked for details.",
-                "voice": "nova",
+                "voice": "alloy",
                 "input_audio_format": "pcm16",
                 "output_audio_format": "pcm16",
                 "input_audio_transcription": {
@@ -153,11 +153,20 @@ class OpenAIRealtimeClient:
             async for message in self.websocket:
                 try:
                     event = json.loads(message)
+                    event_type = event.get("type", "unknown")
+                    logger.info(f"🔔 OpenAI Event: {event_type}")
+
+                    # Debug: Log all audio-related events
+                    if "audio" in event_type.lower():
+                        logger.info(f"🎵 Audio event details: {event}")
+
                     await self._process_openai_event(event)
                 except json.JSONDecodeError as e:
                     logger.error(f"Failed to parse OpenAI event: {e}")
                 except Exception as e:
                     logger.error(f"Error processing OpenAI event: {e}")
+                    import traceback
+                    logger.error(f"Full traceback: {traceback.format_exc()}")
 
         except websockets.exceptions.ConnectionClosed:
             logger.info("OpenAI WebSocket connection closed")
@@ -169,13 +178,21 @@ class OpenAIRealtimeClient:
     async def _process_openai_event(self, event: dict):
         """Process individual OpenAI events"""
         event_type = event.get("type")
-        logger.info(f"🔔 OpenAI Event: {event_type}")
+        # Remove duplicate logging since it's already logged in _handle_openai_events
 
         if event_type == "session.created":
             logger.info("OpenAI session created successfully")
 
         elif event_type == "conversation.item.created":
             logger.info("New conversation item created")
+            # Log the conversation item content
+            item = event.get("item", {})
+            if item.get("type") == "message":
+                content = item.get("content", [])
+                for content_item in content:
+                    if content_item.get("type") == "text":
+                        text = content_item.get("text", "")
+                        logger.info(f"💬 Conversation item text: '{text}'")
 
         elif event_type == "response.created":
             logger.info("OpenAI response started")
@@ -225,6 +242,13 @@ class OpenAIRealtimeClient:
 
         elif event_type == "response.done":
             logger.info("OpenAI response fully completed")
+            # Check if there's any text content in the response
+            response = event.get("response", {})
+            if "output" in response:
+                for output_item in response["output"]:
+                    if output_item.get("type") == "text":
+                        text = output_item.get("text", "")
+                        logger.info(f"📝 Response text: '{text}'")
 
             # Wait for any remaining audio chunks to be sent
             while self.is_sending_audio and self.audio_chunks:

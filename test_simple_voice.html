@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simple OpenAI Voice Test</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            background: #1a1a1a;
+            color: white;
+        }
+        .status {
+            padding: 10px;
+            margin: 10px 0;
+            border-radius: 5px;
+            background: #333;
+        }
+        .connected { background: #1a5;  }
+        .error { background: #a15; }
+        .controls {
+            margin: 20px 0;
+            text-align: center;
+        }
+        button {
+            font-size: 18px;
+            padding: 15px 30px;
+            margin: 10px;
+            border: none;
+            border-radius: 10px;
+            cursor: pointer;
+        }
+        .record-btn {
+            background: #e74c3c;
+            color: white;
+        }
+        .record-btn.recording {
+            background: #27ae60;
+            animation: pulse 1s infinite;
+        }
+        @keyframes pulse {
+            0% { opacity: 1; }
+            50% { opacity: 0.7; }
+            100% { opacity: 1; }
+        }
+        .logs {
+            background: #000;
+            padding: 15px;
+            border-radius: 5px;
+            height: 300px;
+            overflow-y: auto;
+            font-family: monospace;
+            font-size: 12px;
+            border: 1px solid #333;
+        }
+        .log-item {
+            margin: 2px 0;
+            padding: 2px 5px;
+        }
+        .log-openai { color: #4CAF50; }
+        .log-audio { color: #2196F3; }
+        .log-error { color: #f44336; }
+        .log-info { color: #fff; }
+    </style>
+</head>
+<body>
+    <h1>🎤 Simple OpenAI Voice Test</h1>
+    <p>Direct connection to OpenAI Realtime API - no middleware interference!</p>
+
+    <div id="status" class="status">Connecting...</div>
+
+    <div class="controls">
+        <button id="recordBtn" class="record-btn">🎤 Start Talking</button>
+        <button id="testAudioBtn">🔊 Test Audio</button>
+        <button id="clearBtn">🗑️ Clear Logs</button>
+    </div>
+
+    <h3>Real-time Logs:</h3>
+    <div id="logs" class="logs"></div>
+
+    <script>
+        class SimpleVoiceTest {
+            constructor() {
+                this.ws = null;
+                this.mediaRecorder = null;
+                this.audioContext = null;
+                this.isRecording = false;
+                this.isConnected = false;
+                this.audioQueue = [];           // Queue for streaming audio chunks
+                this.isPlayingAudio = false;    // Track if we're currently playing
+                this.nextPlayTime = 0;          // Track when to play next chunk
+
+                this.statusEl = document.getElementById('status');
+                this.recordBtn = document.getElementById('recordBtn');
+                this.testAudioBtn = document.getElementById('testAudioBtn');
+                this.clearBtn = document.getElementById('clearBtn');
+                this.logsEl = document.getElementById('logs');
+
+                this.setupEventListeners();
+                this.connectToServer();
+            }
+
+            setupEventListeners() {
+                this.recordBtn.addEventListener('click', () => this.toggleRecording());
+                this.testAudioBtn.addEventListener('click', () => this.testAudio());
+                this.clearBtn.addEventListener('click', () => this.clearLogs());
+            }
+
+            async connectToServer() {
+                try {
+                    this.log('Connecting to simple voice server...', 'info');
+                    this.ws = new WebSocket('ws://localhost:8003/simple-voice');
+
+                    this.ws.onopen = () => {
+                        this.isConnected = true;
+                        this.statusEl.textContent = '✅ Connected to OpenAI via simple server';
+                        this.statusEl.className = 'status connected';
+                        this.log('Connected to server!', 'info');
+                    };
+
+                    this.ws.onmessage = (event) => {
+                        const data = JSON.parse(event.data);
+                        this.handleServerMessage(data);
+                    };
+
+                    this.ws.onclose = () => {
+                        this.isConnected = false;
+                        this.statusEl.textContent = '❌ Disconnected from server';
+                        this.statusEl.className = 'status error';
+                        this.log('Disconnected from server', 'error');
+                    };
+
+                    this.ws.onerror = (error) => {
+                        this.log(`WebSocket error: ${error}`, 'error');
+                    };
+
+                } catch (error) {
+                    this.log(`Connection error: ${error}`, 'error');
+                }
+            }
+
+            handleServerMessage(data) {
+                if (data.type === 'openai_event') {
+                    const event = data.event;
+                    const eventType = event.type;
+
+                    if (eventType === 'input_audio_buffer.speech_started') {
+                        this.log('🎤 OpenAI detected speech - auto interruption!', 'openai');
+                    } else if (eventType === 'input_audio_buffer.speech_stopped') {
+                        this.log('🤐 OpenAI detected speech stopped', 'openai');
+                    } else if (eventType === 'response.audio.delta') {
+                        this.log('🔊 OpenAI sending audio response', 'openai');
+                    } else if (eventType === 'session.created') {
+                        this.log('🎉 OpenAI session ready for interruptions!', 'openai');
+                    } else {
+                        this.log(`📥 OpenAI: ${eventType}`, 'openai');
+                    }
+
+                } else if (data.type === 'audio') {
+                    // Play audio from OpenAI
+                    this.playAudio(data.data);
+                }
+            }
+
+            async playAudio(base64Audio) {
+                try {
+                    if (!this.audioContext) {
+                        this.audioContext = new (window.AudioContext || window.webkitAudioContext)({
+                            sampleRate: 24000
+                        });
+                        await this.audioContext.resume();
+                    }
+
+                    // Decode base64 to raw bytes
+                    const binaryString = atob(base64Audio);
+                    const bytes = new Uint8Array(binaryString.length);
+                    for (let i = 0; i < binaryString.length; i++) {
+                        bytes[i] = binaryString.charCodeAt(i);
+                    }
+
+                    // Convert bytes to PCM16 samples (Little-endian)
+                    const samples = new Int16Array(bytes.buffer);
+
+                    // Create AudioBuffer and convert PCM16 to Float32
+                    const audioBuffer = this.audioContext.createBuffer(1, samples.length, 24000);
+                    const channelData = audioBuffer.getChannelData(0);
+
+                    // Convert PCM16 to Float32
+                    for (let i = 0; i < samples.length; i++) {
+                        channelData[i] = samples[i] / 32768.0;
+                    }
+
+                    // Queue this audio chunk for sequential playback
+                    this.audioQueue.push(audioBuffer);
+
+                    // Start playing if not already playing
+                    if (!this.isPlayingAudio) {
+                        this.playNextChunk();
+                    }
+
+                    this.log(`🎵 Queued audio chunk: ${samples.length} samples (queue: ${this.audioQueue.length})`, 'audio');
+
+                } catch (error) {
+                    this.log(`Audio play error: ${error.message}`, 'error');
+                    console.error('Detailed audio error:', error);
+                }
+            }
+
+            playNextChunk() {
+                if (this.audioQueue.length === 0) {
+                    this.isPlayingAudio = false;
+                    this.nextPlayTime = 0;
+                    this.log('🎵 Audio playback completed - queue empty', 'audio');
+                    return;
+                }
+
+                this.isPlayingAudio = true;
+
+                // Get next audio chunk
+                const audioBuffer = this.audioQueue.shift();
+
+                const source = this.audioContext.createBufferSource();
+                source.buffer = audioBuffer;
+
+                // Add gain node for volume control
+                const gainNode = this.audioContext.createGain();
+                gainNode.gain.value = 1.0;
+                source.connect(gainNode);
+                gainNode.connect(this.audioContext.destination);
+
+                // Calculate when to start this chunk for seamless playback
+                const currentTime = this.audioContext.currentTime;
+                const startTime = Math.max(currentTime, this.nextPlayTime);
+
+                // Update next play time
+                this.nextPlayTime = startTime + audioBuffer.duration;
+
+                // Schedule next chunk when this one finishes
+                source.onended = () => {
+                    this.playNextChunk();
+                };
+
+                source.start(startTime);
+
+                this.log(`🔊 Playing chunk at ${startTime.toFixed(3)}s, duration: ${audioBuffer.duration.toFixed(3)}s`, 'audio');
+            }
+
+            async toggleRecording() {
+                if (!this.isConnected) {
+                    this.log('Not connected to server', 'error');
+                    return;
+                }
+
+                if (this.isRecording) {
+                    this.stopRecording();
+                } else {
+                    await this.startRecording();
+                }
+            }
+
+            async startRecording() {
+                try {
+                    const stream = await navigator.mediaDevices.getUserMedia({
+                        audio: {
+                            sampleRate: 24000,
+                            channelCount: 1,
+                            echoCancellation: true,
+                            noiseSuppression: true
+                        }
+                    });
+
+                    // Set up Audio Context for PCM16 processing
+                    if (!this.audioContext) {
+                        this.audioContext = new (window.AudioContext || window.webkitAudioContext)({
+                            sampleRate: 24000
+                        });
+                    }
+
+                    // Create audio processor for PCM16 conversion
+                    const source = this.audioContext.createMediaStreamSource(stream);
+                    const processor = this.audioContext.createScriptProcessor(4096, 1, 1);
+
+                    processor.onaudioprocess = (event) => {
+                        const inputBuffer = event.inputBuffer;
+                        const inputData = inputBuffer.getChannelData(0);
+
+                        // Convert Float32 to PCM16
+                        const pcm16Buffer = new Int16Array(inputData.length);
+                        for (let i = 0; i < inputData.length; i++) {
+                            pcm16Buffer[i] = Math.max(-32768, Math.min(32767, inputData[i] * 32767));
+                        }
+
+                        // Send PCM16 data to server
+                        this.sendPCMToServer(pcm16Buffer);
+                    };
+
+                    source.connect(processor);
+                    processor.connect(this.audioContext.destination);
+
+                    this.isRecording = true;
+                    this.recordBtn.textContent = '🛑 Stop Talking';
+                    this.recordBtn.classList.add('recording');
+
+                    this.log('🎤 Started recording PCM16 - speak now!', 'info');
+
+                } catch (error) {
+                    this.log(`Recording error: ${error}`, 'error');
+                }
+            }
+
+            stopRecording() {
+                if (this.audioContext) {
+                    // Stop audio processing
+                    this.audioContext.close();
+                    this.audioContext = null;
+                }
+
+                this.isRecording = false;
+                this.recordBtn.textContent = '🎤 Start Talking';
+                this.recordBtn.classList.remove('recording');
+
+                this.log('🛑 Stopped recording', 'info');
+            }
+
+            sendPCMToServer(pcm16Buffer) {
+                try {
+                    // Convert PCM16 to base64
+                    const bytes = new Uint8Array(pcm16Buffer.buffer);
+                    const base64Audio = btoa(String.fromCharCode(...bytes));
+
+                    this.ws.send(JSON.stringify({
+                        type: 'audio',
+                        data: base64Audio
+                    }));
+
+                    this.log(`📤 Sent PCM16: ${base64Audio.length} chars`, 'audio');
+
+                } catch (error) {
+                    this.log(`Send PCM error: ${error}`, 'error');
+                }
+            }
+
+            log(message, type = 'info') {
+                const logItem = document.createElement('div');
+                logItem.className = `log-item log-${type}`;
+                logItem.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
+
+                this.logsEl.appendChild(logItem);
+                this.logsEl.scrollTop = this.logsEl.scrollHeight;
+            }
+
+            async testAudio() {
+                try {
+                    if (!this.audioContext) {
+                        this.audioContext = new (window.AudioContext || window.webkitAudioContext)({
+                            sampleRate: 24000
+                        });
+                        await this.audioContext.resume();
+                    }
+
+                    // Generate a 440Hz sine wave test tone
+                    const sampleRate = 24000;
+                    const duration = 1.0; // 1 second
+                    const frequency = 440; // A4 note
+
+                    const audioBuffer = this.audioContext.createBuffer(1, sampleRate * duration, sampleRate);
+                    const channelData = audioBuffer.getChannelData(0);
+
+                    for (let i = 0; i < channelData.length; i++) {
+                        channelData[i] = 0.3 * Math.sin(2 * Math.PI * frequency * i / sampleRate);
+                    }
+
+                    const source = this.audioContext.createBufferSource();
+                    source.buffer = audioBuffer;
+
+                    const gainNode = this.audioContext.createGain();
+                    gainNode.gain.value = 1.0;
+                    source.connect(gainNode);
+                    gainNode.connect(this.audioContext.destination);
+
+                    source.start();
+
+                    this.log(`🔔 Playing 440Hz test tone - can you hear it?`, 'audio');
+
+                } catch (error) {
+                    this.log(`Test audio error: ${error.message}`, 'error');
+                }
+            }
+
+            clearLogs() {
+                this.logsEl.innerHTML = '';
+            }
+        }
+
+        // Start the test when page loads
+        window.addEventListener('load', () => {
+            new SimpleVoiceTest();
+        });
+    </script>
+</body>
+</html>

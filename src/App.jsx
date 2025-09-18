@@ -140,13 +140,13 @@ function App() {
         <div className="flex-1 flex">
           {/* Main Area */}
           <div className="flex-1 flex flex-col p-4 space-y-4">
-            {/* Always render a single TwilioRoom instance to preserve connection */}
-            <TwilioRoom
+            {/* TwilioRoom disabled - using simple voice system instead */}
+            {/* <TwilioRoom
               onParticipantsChange={handleParticipantsChange}
               onRoomJoined={handleRoomJoined}
               onRoomLeft={handleRoomLeft}
               onMessageReceived={handleMessageReceived}
-            />
+            /> */}
 
             {isInVideoCall ? (
               <>
